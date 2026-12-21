@@ -9,15 +9,19 @@ import { makeRng, clamp } from './rng';
 import { Wind, type WindSample } from './wind';
 import { angleDiff, emptyControl, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, type Control, type KiteBody } from './physics';
 import { KiteTail } from './tail';
+import { drawFlyer, lookFor, type FlyerLook } from './flyer';
 import { cleanCutReady, conditionOf, duelTick, isStyle, newFighter, sawRate, segmentIntersection, STYLES, TENSION_LOW, tensionZone, type Condition, type DuelEvent, type Fighter, type Pt, type Style, type TensionZone } from './duel';
 import type { NetMsg } from '../net/protocol';
-import { drawGround2D, drawItem, drawKite, drawRunner, drawSky2D, drawString, makeBackdrop, type Backdrop, type ItemType } from './render';
+import { drawGround2D, drawItem, drawKite, drawSky2D, drawString, makeBackdrop, type Backdrop, type ItemType } from './render';
 
 export interface GameConfig {
   level: LevelDef;
   mode: 'ar' | '2d';
   kite: KiteDef;
   bot: BotDef | null;
+  /** Your avatar and name: they decide how your flyer looks. */
+  avatar?: string;
+  playerName?: string;
   /** Optional kite for the bot (e.g. an arena champion's wild species). */
   botKite?: KiteDef;
   seed: number;
@@ -234,7 +238,17 @@ export class Game {
   private boostHeld = false;
   // On-screen pad (joystick + buttons) and gamepad.
   private stick = { x: 0, y: 0 };
-  private held = { pull: false, dheel: false };
+  private held = { pull: false, dheel: false, runL: false, runR: false };
+  /** Run input for your flyer, -1..1 (buttons, Q/E keys or the right stick). */
+  private runIn = 0;
+  /** Where each flyer's string hand is on screen (2D), and their looks. */
+  private pHand: Pt | null = null;
+  private bHand: Pt | null = null;
+  private pLook: FlyerLook | null = null;
+  private bLook: FlyerLook | null = null;
+  private hurtP = 0;
+  private hurtB = 0;
+  private lastHp = { p: 100, b: 100 };
   private diveQueued = false;
   private astraQueued = false;
   private padPrev: boolean[] = [];
@@ -441,7 +455,7 @@ export class Game {
     this.stick.x = x;
     this.stick.y = y;
   }
-  hold(act: 'pull' | 'dheel', on: boolean) {
+  hold(act: 'pull' | 'dheel' | 'runL' | 'runR', on: boolean) {
     this.held[act] = on;
   }
   dive() {
@@ -537,8 +551,14 @@ export class Game {
       target = this.lookTarget.x;
       k = 8;
     } else {
-      let c = this.player.crashed > 0 ? this.pax : this.player.x * 0.85 + this.pax * 0.15;
-      if (this.bot && Math.abs(wrapC(this.bot.x - this.player.x)) < this.aspect * 0.75) c = this.player.x + wrapC(this.bot.x - this.player.x) * 0.5;
+      const px = this.player.x;
+      // Frame your kite and you (the flyer) together, and the rival when close.
+      let c = this.player.crashed > 0 ? this.pax : px + wrapC(this.pax - px) * 0.42;
+      if (this.bot && Math.abs(wrapC(this.bot.x - px)) < this.aspect * 0.75) c = px + wrapC(this.bot.x - px) * 0.35 + wrapC(this.pax - px) * 0.25;
+      // ...but the kite itself always stays on screen.
+      const half = this.aspect * 0.36;
+      const kOff = wrapC(px - c);
+      if (Math.abs(kOff) > half && this.player.crashed <= 0) c = px - Math.sign(kOff) * half;
       target = c;
       // Never let your own kite leave the screen.
       const off = Math.abs(wrapC(this.player.x - this.cx)) - this.aspect * 0.36;
@@ -552,7 +572,10 @@ export class Game {
   /** Flyers run after their kites (or towards where you turn the phone). */
   private runFlyers(dt: number) {
     let want = 0;
-    if (this.gyro) {
+    if (this.runIn) {
+      // You run your flyer yourself: the string drags the kite after you.
+      want = this.runIn * RUN * 1.15;
+    } else if (this.gyro) {
       const d = wrapC(this.cx - this.pax);
       if (Math.abs(d) > 0.04) want = Math.sign(d) * Math.min(RUN * 2.2, Math.abs(d) * 5);
     } else {
@@ -560,7 +583,9 @@ export class Game {
       // Run when you steer that way; a kite only drifting on the wind pulls you along much later.
       const c = this.ctrl;
       const steer = c.target ? c.target.x - this.player.x : c.steerX;
-      const lim = Math.sign(steer) === Math.sign(d) && Math.abs(steer) > 0.05 ? 0.3 : 0.8;
+      // On a narrow (vertical) screen the flyer keeps closer under the kite, so both stay in view.
+      const near = Math.min(0.3, this.aspect * 0.42);
+      const lim = Math.sign(steer) === Math.sign(d) && Math.abs(steer) > 0.05 ? near : Math.min(0.8, this.aspect * 0.75);
       if (Math.abs(d) > lim && this.player.crashed <= 0) want = Math.sign(d) * Math.min(RUN, (Math.abs(d) - lim) * 5);
     }
     this.pRun += (want - this.pRun) * Math.min(1, dt * 6);
@@ -643,6 +668,7 @@ export class Game {
     const holding = !!this.pointer && performance.now() - this.pointer.downT > 260;
     c.boost = this.boostHeld || this.held.pull || K('j') || holding;
     c.dheel = this.held.dheel || K('l');
+    this.runIn = (this.held.runR || K('e') ? 1 : 0) - (this.held.runL || K('q') ? 1 : 0);
     this.readPad(c);
     if (this.pointer) c.target = this.clientToWorld(this.pointer.x, this.pointer.y);
     const hand = this.cfg.hand;
@@ -671,6 +697,8 @@ export class Game {
     const ay = pad.axes[1] || 0;
     if (Math.abs(ax) > 0.2) c.steerX = ax;
     if (Math.abs(ay) > 0.2) c.steerY = -ay;
+    // Right stick runs your flyer left and right.
+    if (Math.abs(pad.axes[2] || 0) > 0.25) this.runIn = pad.axes[2];
     const B = (i: number) => !!pad.buttons[i]?.pressed;
     if (B(14)) c.steerX = -1;
     if (B(15)) c.steerX = 1;
@@ -748,6 +776,7 @@ export class Game {
       fuel: this.bot ? STYLES[this.pf.style].fuel : 1,
       damage: this.bot ? 100 - this.pf.hp : 0,
       rough: this.rough(this.player),
+      runV: this.pRun,
     };
     this.roughNow = mods.rough;
     this.astraOn = Math.max(0, this.astraOn - dt);
@@ -932,7 +961,7 @@ export class Game {
       dive: false,
     };
     const scale = 0.55 + skill * 0.45;
-    const bev = stepKite(bot, this.botDef!, ctl, this.windNow, ba, dt, { speed: scale, sensitivity: 1, fuel: STYLES[bf.style].fuel, damage: 100 - bf.hp, rough: this.rough(bot) }, this.bounds());
+    const bev = stepKite(bot, this.botDef!, ctl, this.windNow, ba, dt, { speed: scale, sensitivity: 1, fuel: STYLES[bf.style].fuel, damage: 100 - bf.hp, rough: this.rough(bot), runV: this.bRun }, this.bounds());
     bf.slack = bot.slack;
     bf.tension = bot.tension;
     bf.pulling = bot.pulling;
@@ -1489,6 +1518,83 @@ export class Game {
 
   // ---------- rendering ----------
 
+  /** A tag on the bottom edge pointing to a flyer who has run off screen. */
+  private flyerMarker(side: -1 | 1, label: string, col: string, row = 0) {
+    const { ctx, W, H } = this;
+    const fs = Math.round(H * 0.017);
+    ctx.font = `800 ${fs}px system-ui, sans-serif`;
+    const text = side < 0 ? `◀ ${label}` : `${label} ▶`;
+    const w = ctx.measureText(text).width + fs;
+    const y = H * 0.975 - row * fs * 1.9;
+    const x = side < 0 ? fs * 0.5 : W - w - fs * 0.5;
+    ctx.fillStyle = col;
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.roundRect(x, y - fs * 1.1, w, fs * 1.6, fs * 0.8);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'left';
+    ctx.fillText(text, x + fs * 0.5, y + fs * 0.1);
+  }
+
+  /** Both kite flyers on the ground, posed by what their kites are doing. */
+  private drawFlyers() {
+    const { ctx, H } = this;
+    // Bigger on a short (horizontal) screen so the flyers stay readable.
+    const S = H * (this.W > this.H ? 0.072 : 0.052);
+    const foot = H * 0.975;
+    // A drop in string strength makes that flyer flinch.
+    const dt = 1 / 60;
+    if (this.pf.hp < this.lastHp.p - 0.4) this.hurtP = 1;
+    if (this.bf && this.bf.hp < this.lastHp.b - 0.4) this.hurtB = 1;
+    this.lastHp = { p: this.pf.hp, b: this.bf?.hp ?? 100 };
+    this.hurtP = Math.max(0, this.hurtP - dt * 2.5);
+    this.hurtB = Math.max(0, this.hurtB - dt * 2.5);
+    this.pLook ??= lookFor(this.cfg.avatar ?? '🧑', this.cfg.playerName ?? 'You', '#2463eb', this.cfg.kite.colors[0]);
+    this.bHand = null;
+    if (this.bot && this.botDef && this.cfg.bot) {
+      this.bLook ??= lookFor(this.cfg.bot.avatar, this.cfg.bot.name, '#c0392b', this.botDef.colors[0]);
+      const b = this.bot;
+      const bf = this.bf;
+      this.bHand = drawFlyer(ctx, this.sxRel(b.x, this.bax), foot, S * 0.94, this.bLook, {
+        run: this.bRun,
+        kx: this.sx(b.x),
+        ky: this.sy(b.y),
+        pull: b.pulling,
+        slack: b.slack,
+        tug: b.sinceJump < 0.3 ? 1 - b.sinceJump / 0.3 : 0,
+        strike: (bf?.strike ?? 0) > 0,
+        guard: this.pf.strike > 0,
+        evade: (bf?.evade ?? 0) > 0 || b.diving > 0,
+        hurt: this.hurtB,
+        down: b.crashed > 0,
+        t: this.t + 1.3,
+      });
+    }
+    const p = this.player;
+    const meX = this.sxRel(p.x, this.pax);
+    if (meX < -S || meX > this.W + S) this.flyerMarker(meX < 0 ? -1 : 1, '🏃 You', '#2463eb');
+    if (this.bot && this.cfg.bot) {
+      const bx = this.sxRel(this.bot.x, this.bax);
+      if (bx < -S || bx > this.W + S) this.flyerMarker(bx < 0 ? -1 : 1, `🏃 ${this.cfg.bot.name}`, '#c0392b', 1);
+    }
+    this.pHand = drawFlyer(ctx, meX, foot, S, this.pLook, {
+      run: this.pRun,
+      kx: this.sx(p.x),
+      ky: this.sy(p.y),
+      pull: p.pulling,
+      slack: p.slack,
+      tug: p.sinceJump < 0.3 ? 1 - p.sinceJump / 0.3 : 0,
+      strike: this.pf.strike > 0,
+      guard: (this.bf?.strike ?? 0) > 0,
+      evade: this.pf.evade > 0 || p.diving > 0,
+      hurt: this.hurtP,
+      down: p.crashed > 0 || this.endResult?.reason === 'was-cut',
+      t: this.t,
+    });
+  }
+
   private render() {
     const { ctx, W, H } = this;
     const ar = this.cfg.mode === 'ar' && this.cfg.video;
@@ -1504,8 +1610,7 @@ export class Game {
     this.drawWindStreaks();
     if (!ar) {
       drawGround2D(ctx, W, H, this.cfg.level.theme, this.bd, { cx: this.cx, span: this.aspect, C: WORLD_C });
-      if (this.bot && this.botDef) drawRunner(ctx, this.sx(this.bax), H, this.bRun, this.t, '#c0392b', this.botDef.colors[0]);
-      drawRunner(ctx, this.sx(this.pax), H, this.pRun, this.t, '#2463eb', this.cfg.kite.colors[0]);
+      this.drawFlyers();
     }
 
     // Items
@@ -1520,9 +1625,9 @@ export class Game {
     // Strings
     if (this.endResult?.reason !== 'was-cut') {
       // In 2D the string starts at the flyer's raised hand.
-      const handY = ar ? this.sy(pa.y) : H * 0.875;
+      const hand = !ar && this.pHand ? this.pHand : { x: this.sxRel(this.player.x, pa.x), y: this.sy(pa.y) };
       const striking = this.pf.strike > 0;
-      drawString(ctx, this.sxRel(this.player.x, pa.x), handY, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2, this.player.tension, this.astraOn > 0 || striking ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.5, H * 0.002) * (this.astraOn > 0 || striking ? 1.6 : 1), {
+      drawString(ctx, hand.x, hand.y, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2, this.player.tension, this.astraOn > 0 || striking ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.5, H * 0.002) * (this.astraOn > 0 || striking ? 1.6 : 1), {
         slack: this.player.slack,
         windX: this.windNow.x,
         glow: this.astraOn > 0 || striking ? '#ff7b00' : undefined,
@@ -1533,7 +1638,8 @@ export class Game {
       const bs = this.cfg.net ? !!((this.remote?.md ?? 0) & 1) : this.bot.slack;
       // A rival's strike winding up shows as a glowing, thicker string: your cue to quick-turn.
       const theyStrike = (this.bf?.strike ?? 0) > 0;
-      drawString(ctx, this.sxRel(this.bot.x, ba.x), ar ? this.sy(ba.y) : H * 0.875, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2, this.bot.tension, theyStrike ? 'rgba(255,60,60,1)' : 'rgba(255,90,90,0.95)', Math.max(1.5, H * 0.002) * (theyStrike ? 2 : 1), {
+      const bh = !ar && this.bHand ? this.bHand : { x: this.sxRel(this.bot.x, ba.x), y: this.sy(ba.y) };
+      drawString(ctx, bh.x, bh.y, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2, this.bot.tension, theyStrike ? 'rgba(255,60,60,1)' : 'rgba(255,90,90,0.95)', Math.max(1.5, H * 0.002) * (theyStrike ? 2 : 1), {
         slack: bs,
         windX: this.windNow.x,
         glow: theyStrike ? '#ff2020' : undefined,

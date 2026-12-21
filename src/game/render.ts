@@ -450,61 +450,6 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
   ctx.fillRect(0, 0, w, h);
 }
 
-/** The kite flyer standing on the ground; legs swing while running. */
-export function drawRunner(ctx: CanvasRenderingContext2D, x: number, h: number, run: number, t: number, shirt: string, accent: string) {
-  if (x < -h * 0.1 || x > ctx.canvas.width + h * 0.1) return;
-  const s = h * 0.05;
-  const foot = h * 0.975;
-  const hip = foot - s * 0.75;
-  const neck = hip - s * 0.75;
-  const speed = Math.min(1, Math.abs(run) / 0.4);
-  const ph = t * 14;
-  const swing = Math.sin(ph) * 0.7 * speed;
-  const dir = run >= 0 ? 1 : -1;
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = '#2b2b3a';
-  ctx.lineWidth = s * 0.16;
-  // Legs
-  for (const k of [swing, -swing]) {
-    ctx.beginPath();
-    ctx.moveTo(x, hip);
-    ctx.lineTo(x + Math.sin(k) * s * 0.45 * dir, hip + Math.cos(k) * s * 0.75);
-    ctx.stroke();
-  }
-  // Body leans into the run.
-  const lean = 0.25 * speed * dir;
-  const nx = x + Math.sin(lean) * s * 0.75;
-  ctx.strokeStyle = shirt;
-  ctx.lineWidth = s * 0.3;
-  ctx.beginPath();
-  ctx.moveTo(x, hip);
-  ctx.lineTo(nx, neck);
-  ctx.stroke();
-  // Arm up, holding the string (the string's end is just above the hand).
-  ctx.strokeStyle = '#8d5a3b';
-  ctx.lineWidth = s * 0.13;
-  ctx.beginPath();
-  ctx.moveTo(nx, neck + s * 0.1);
-  ctx.lineTo(nx + s * 0.05, neck - s * 0.5);
-  ctx.stroke();
-  // Head with a cap in the kite's colour.
-  ctx.fillStyle = '#8d5a3b';
-  ctx.beginPath();
-  ctx.arc(nx, neck - s * 0.22, s * 0.2, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = accent;
-  ctx.beginPath();
-  ctx.arc(nx, neck - s * 0.28, s * 0.21, Math.PI, 0);
-  ctx.fill();
-  // Charkhi (spool) in the other hand.
-  ctx.fillStyle = '#d9a441';
-  ctx.beginPath();
-  ctx.arc(nx - s * 0.3 * dir, hip - s * 0.15, s * 0.12, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
 export function drawCloud(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
   ctx.fillStyle = color;
   ctx.beginPath();

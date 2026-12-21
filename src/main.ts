@@ -590,6 +590,8 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
     startPowers,
     net,
     style: S.save.style,
+    avatar: S.save.avatar,
+    playerName: S.save.name,
     botStyle: opts.botStyle ?? (opts.bot ? aiStyle(opts.bot) : undefined),
     rules: opts.friend ? (FB?.rules ?? 'durability') : opts.tutorial ? 'durability' : S.save.settings.battleRules,
   });
@@ -638,6 +640,8 @@ function padHtml(isDuel: boolean, powers: boolean) {
   return `<section class="pad" style="--bs:${st.padSize};--op:${st.padOpacity}">
     <div class="stick-zone"></div>
     <div class="stick" id="stick"><div class="knob" id="knob"></div><span class="stick-tip">Steer</span></div>
+    <button class="tb lft run" data-act="runL" aria-label="Run left" style="--s:54px;--l:14px;--b:206px">◀<br/>🏃</button>
+    <button class="tb lft run" data-act="runR" aria-label="Run right" style="--s:54px;--l:80px;--b:206px">▶<br/>🏃</button>
     ${b('pull', '🪚<br/>Pull', 84, 20, 22)}
     ${isDuel ? b('cut', '✂️<br/>CUT', 66, 112, 44, 'id="cut"') : ''}
     ${b('dheel', '🪢<br/>Dheel', 60, isDuel ? 172 : 112, isDuel ? 118 : 40)}
@@ -675,6 +679,8 @@ function bindPad(root: HTMLElement, game: Game, firePower: () => void) {
     for (const f of fingers.values()) if (f.kind === 'btn' && f.act) held.add(f.act);
     game.hold('pull', held.has('pull'));
     game.hold('dheel', held.has('dheel'));
+    game.hold('runL', held.has('runL'));
+    game.hold('runR', held.has('runR'));
     pad.querySelectorAll<HTMLElement>('[data-act]').forEach((b) => b.classList.toggle('down', held.has(b.dataset.act!)));
   };
   const press = (id: string | number, el: HTMLElement) => {
@@ -2313,10 +2319,11 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
       '🌬️ <b>Wind</b>: strong wind makes kites faster, side wind pushes you, and <b>gusts</b> (warned on screen) hit everyone at the same moment. Fly <b>upwind of and above</b> the rival for a sawing edge. Air near buildings is <b>rough</b>: kites shake there.',
       '🩹 <b>Damage</b>: 0–25% normal · 25–50% slight wobble · 50–75% hard to control · 75–100% critical. At 100% your string is cut. In <b>✂️ Elimination</b> rules (Settings) one clean cut wins.',
       '🎭 <b>Styles</b>: ⚔️ Aggressive hits hard but burns fuel. 🛡️ Defensive survives longer but hits softer. 🎯 Tactical is balanced, with the hardest counter-cuts, but its openings are short.',
+      '🏃 <b>Run</b> with the ◀🏃 ▶🏃 buttons (keys Q / E). The string drags your kite after you. Run <b>away</b> from your kite and the string tightens and it climbs; run <b>towards</b> it and the line goes slack and it sinks. Your flyer acts out every move: lunging on an attack, bracing when a strike is coming, ducking on a dodge.',
       '🔄 The battle sky goes <b>all the way round</b>. Turn your phone (or spin round) to look around; red arrows on the screen edge show where the rival is. Your flyer runs after your kite, and rivals run too: when one runs away, <b>chase it</b>!',
       '🔥 <b>Astra</b> fills as you saw, CUT and grab fuel. When it glows, tap it: 5 seconds of double-strength string.',
       '💨 Keep an eye on <b>Air fuel</b>. Fly through blue wind orbs to refill, or your kite loses lift.',
-      '⌨️ Keyboard: WASD steer · J pull · K cut · L dheel · Shift dive · Space tug · U power · I astra · P pause. 🎮 Gamepads work too.',
+      '⌨️ Keyboard: WASD steer · Q/E run · J pull · K cut · L dheel · Shift dive · Space tug · U power · I astra · P pause. 🎮 Gamepads work too (right stick runs).',
     ],
   },
   fly: {
@@ -2326,8 +2333,9 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
       '🕹️ Use the <b>stick</b> on the left to steer. The kite flies where its nose points, so turns swoop like a real patang.',
       '💨 Kites fly on <b>Air fuel</b>. It slowly runs down; fly through the swirling <b>blue wind orbs</b> to refill. Empty = the kite sinks.',
       '🪚 Hold <b>Pull</b> to reel in and dart faster (burns more fuel). <b>⬆️ Tug</b> jerks it up. <b>💨 Dive</b> swoops fast. Hold <b>🪢 Dheel</b> to let the line out.',
+      '🏃 Hold ◀🏃 or ▶🏃 (Q / E) to run. Running away from the kite lifts it like a launch run; running towards it lets it drop. The string drags the kite after you.',
       '🪙 Fly through coins to collect them before the time runs out. You can also drag a finger on the sky to steer.',
-      '⌨️ Keyboard: WASD steer · J pull · Space tug · Shift dive · L dheel. 🎮 Gamepads work too.',
+      '⌨️ Keyboard: WASD steer · Q/E run · J pull · Space tug · Shift dive · L dheel. 🎮 Gamepads work too.',
     ],
   },
   friend: {

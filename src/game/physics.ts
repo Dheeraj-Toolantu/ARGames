@@ -81,6 +81,37 @@ export interface StepMods {
   damage?: number;
   /** Rough air at the kite (0..1), e.g. just above buildings. */
   rough?: number;
+  /** How fast the flyer holding the string is running (world units/s, + = right). */
+  runV?: number;
+}
+
+/**
+ * What a running flyer does to the kite through the string. Running away from
+ * the kite pulls the line tight and makes extra wind over the sail, so the kite
+ * climbs (that is how kites are launched); running towards it lets the line go
+ * slack, so it sinks and falls back downwind. Either way the line drags the
+ * kite after the flyer, more strongly the tighter it is.
+ */
+export function runEffect(runV: number, kite: { x: number; y: number }, anchor: { x: number; y: number }, lineLen: number, windX: number) {
+  if (!runV) return { ax: 0, ay: 0, tension: 0 };
+  const rx = kite.x - anchor.x;
+  const ry = kite.y - anchor.y;
+  const d = Math.hypot(rx, ry) || 1;
+  // Speed of the hand away from the kite, along the line.
+  const away = -(runV * rx) / d;
+  const taut = clamp((d / lineLen - 0.6) / 0.4, 0, 1);
+  let ax = runV * 2.4 * (0.35 + 0.65 * taut);
+  let ay = 0;
+  let tension = 0;
+  if (away > 0) {
+    ay += away * 2 * (0.5 + 0.5 * taut);
+    tension = away * 0.9 * (0.4 + 0.6 * taut);
+  } else {
+    ay += away * 1.6;
+    ax += windX * -away * 1.2;
+    tension = away * 0.8;
+  }
+  return { ax, ay, tension };
 }
 
 /** How the kite's condition affects handling. */
@@ -254,6 +285,10 @@ export function stepKite(
     ax += hx * 1.6 * mods.speed;
     ay += hy * 1.6 * mods.speed;
   }
+  // The flyer running with the string.
+  const run = runEffect(mods.runV ?? 0, b, anchor, b.lineLen, wind.x);
+  ax += run.ax;
+  ay += run.ay * fuelK;
   if (b.slack) {
     // On a loose line the kite drifts downwind and sinks.
     ax += wind.x * 1.1;
@@ -321,7 +356,7 @@ export function stepKite(
   }
   // String tension: a nearly straight line loaded by wind sits in the sweet spot;
   // pulling in winds it up (too long = too tight), letting out (Dheel) slackens it.
-  let target = clamp((reach - 0.7) / 0.3, 0, 1) * 0.45 + Math.min(0.3, windMag * 0.5) + taut * 0.25 + (pulling ? 0.45 : 0);
+  let target = clamp((reach - 0.7) / 0.3, 0, 1) * 0.45 + Math.min(0.3, windMag * 0.5) + taut * 0.25 + (pulling ? 0.45 : 0) + run.tension;
   if (b.slack) target *= 0.3;
   b.tension += (clamp(target, 0, 1) - b.tension) * Math.min(1, dt * (target > b.tension ? 1.6 : 3));
 

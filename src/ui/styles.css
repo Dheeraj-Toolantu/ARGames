@@ -462,7 +462,7 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
   .tmeter b { top: -3px; height: 13px; }
   .vsbar { top: calc(8px + var(--safe-top)); width: min(46vw, 400px); padding: 4px 8px; }
   .hud.duel .top .pill:nth-child(1) { display: none; }
-  .hud .hint, .hud.duel .hint { top: auto; bottom: calc(10px + var(--safe-bot)); left: 50%; right: auto; transform: translateX(-50%); width: min(40vw, 320px); font-size: 12px; padding: 6px 10px; }
+  .hud .hint, .hud.duel .hint { top: calc(66px + var(--safe-top)); bottom: auto; left: 50%; right: auto; transform: translateX(-50%); width: min(40vw, 320px); font-size: 12px; padding: 6px 10px; }
   .hud .goal { top: calc(52px + var(--safe-top)); right: max(10px, env(safe-area-inset-right)); width: min(30vw, 190px); }
   .pad .stick-zone { top: 45%; width: 34%; }
   .pad .stick { width: 104px; height: 104px; margin: -52px 0 0 -52px; left: calc(80px + env(safe-area-inset-left)); top: calc(100% - 84px - var(--safe-bot)); }
@@ -475,4 +475,11 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
 @media (orientation: landscape) and (max-height: 560px) {
   .sm-nearby { max-height: calc(100vh - 150px - var(--safe-top)); overflow-y: auto; }
   .sm-battle { right: auto; left: calc(50% + 140px); bottom: calc(14px + var(--safe-bot)); width: 66px; height: 66px; }
+}
+.tb.lft { right: auto; left: calc(var(--l) * var(--bs) + max(12px, env(safe-area-inset-left))); }
+.tb.run { border-color: #ffd36b; font-size: calc(13px * var(--bs)); }
+@media (orientation: landscape) and (max-height: 560px) {
+  .tb.lft { right: auto; bottom: max(10px, var(--safe-bot)); }
+  .tb[data-act='runL'] { left: calc(170px + env(safe-area-inset-left)); }
+  .tb[data-act='runR'] { left: calc(170px + 56px * var(--bs) + env(safe-area-inset-left)); }
 }
