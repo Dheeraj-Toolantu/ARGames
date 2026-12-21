@@ -9,6 +9,7 @@ import { makeRng, clamp } from './rng';
 import { Wind, type WindSample } from './wind';
 import { emptyControl, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, type Control, type KiteBody } from './physics';
 import { duelTick, newFighter, segmentIntersection, type Fighter, type Pt } from './duel';
+import type { NetMsg } from '../net/protocol';
 import { drawGround2D, drawItem, drawKite, drawSky2D, drawString, makeBackdrop, type Backdrop, type ItemType } from './render';
 
 export interface GameConfig {
@@ -30,6 +31,17 @@ export interface GameConfig {
   duration: number;
   /** Start-of-match power-ups. */
   startPowers?: Partial<Record<PowerType, number>>;
+  /** Friend Battle: the opponent (cfg.bot) is a real player on another phone. */
+  net?: NetLink;
+}
+
+/** Link to a friend's phone. The host runs the authoritative duel. */
+export interface NetLink {
+  role: 'host' | 'guest';
+  send(m: NetMsg): void;
+  /** Messages received since the last call. */
+  drain(): NetMsg[];
+  isAlive(): boolean;
 }
 
 export type PowerType = 'shield' | 'speed' | 'magnet';
@@ -42,7 +54,7 @@ export interface GameResult {
   won: boolean;
   timeLeft: number;
   duration: number;
-  reason: 'goal' | 'timeout' | 'cut' | 'was-cut' | 'quit';
+  reason: 'goal' | 'timeout' | 'cut' | 'was-cut' | 'quit' | 'opponent-left' | 'draw';
   hpLeft: number;
 }
 
@@ -97,6 +109,8 @@ interface FreeKite {
 }
 
 const DT = 1 / 60;
+/** Half the distance between the two string anchors in a Friend Battle. */
+const NET_HALF_GAP = 0.13;
 const KITE_RADIUS = 0.055;
 
 export class Game {
@@ -130,6 +144,13 @@ export class Game {
   private botBrain = { side: 1, flipIn: 2, aim: { x: 0, y: 0 }, shieldUsed: false, cutDelay: 0 };
   private free: FreeKite[] = [];
   private crossPt: Pt | null = null;
+  // Friend Battle state.
+  private remote: { dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; at: number } | null = null;
+  private remoteCut = false;
+  private netSendIn = 0;
+  private duelSendIn = 0;
+  private netDeadFor = 0;
+  private netWait = 0;
 
   private items: Item[] = [];
   private spawnIn = 1;
@@ -217,6 +238,7 @@ export class Game {
   }
 
   quit() {
+    this.cfg.net?.send({ t: 'bye' });
     this.finish(false, 'quit', 0);
   }
 
@@ -357,10 +379,13 @@ export class Game {
   }
 
   private playerAnchor(): Pt {
+    // Friend Battles use fixed anchor spacing so both phones share the same geometry.
+    if (this.cfg.net) return { x: this.cx + this.aspect / 2 - NET_HALF_GAP, y: this.cy - 0.06 };
     const frac = this.cfg.bot ? 0.32 : 0.5;
     return { x: this.cx + this.aspect * frac, y: this.cy - 0.06 };
   }
   private botAnchor(): Pt {
+    if (this.cfg.net) return { x: this.cx + this.aspect / 2 + NET_HALF_GAP, y: this.cy - 0.06 };
     return { x: this.cx + this.aspect * 0.78, y: this.cy - 0.06 };
   }
   private bounds() {
@@ -393,7 +418,8 @@ export class Game {
       }
     }
 
-    if (!this.paused) {
+    // A Friend Battle keeps running while the menu is open: the friend can't be paused.
+    if (!this.paused || this.cfg.net) {
       this.acc += elapsed;
       let steps = 0;
       while (this.acc >= DT && steps < 6) {
@@ -452,11 +478,23 @@ export class Game {
   private update(dt: number) {
     this.t += dt;
     this.windNow = this.wind.sample(this.t);
+    // The guest sees the battle mirrored, so its wind blows the other way.
+    if (this.cfg.net?.role === 'guest') this.windNow = { ...this.windNow, x: -this.windNow.x };
+    if (this.cfg.net) this.pumpNet(dt);
+    if (this.endResult && this.endResult.reason === 'quit') return;
     for (const k of Object.keys(this.active) as PowerType[]) this.active[k] = Math.max(0, this.active[k] - dt);
 
     if (this.countdown > 0) {
       const before = Math.ceil(this.countdown);
-      this.countdown -= dt;
+      // Friend Battle: hold at "3" until the friend's game is running too.
+      const waiting = this.cfg.net && !this.remote && this.countdown > 2.9;
+      if (waiting) {
+        this.netWait += dt;
+        if (this.netWait > 25 && !this.endResult) {
+          this.onToast('Your friend did not join the battle.');
+          this.finish(true, 'opponent-left', 0.3);
+        }
+      } else this.countdown -= dt;
       if (Math.ceil(this.countdown) !== before) sfx.click();
       // Hover gently while counting down.
       this.player.y += (this.playerAnchor().y + 0.5 - this.player.y) * dt * 3;
@@ -504,7 +542,8 @@ export class Game {
       this.floatText(this.player.x, this.player.y + 0.08, '-10', '#ff6b6b');
     }
 
-    if (this.bot && this.bf && this.botDef && this.cfg.bot) this.updateBot(dt);
+    if (this.cfg.net) this.updateRemote(dt);
+    else if (this.bot && this.bf && this.botDef && this.cfg.bot) this.updateBot(dt);
     this.updateDuel(dt);
     this.updateItems(dt);
     this.updateFree(dt);
@@ -513,7 +552,11 @@ export class Game {
 
     // Win / lose checks.
     if (this.cfg.level.kind === 'duel' || this.cfg.level.kind === 'tournament') {
-      if (this.timeLeft <= 0) {
+      if (this.cfg.net) {
+        // Host decides the timeout (see updateDuel); the guest waits for its verdict,
+        // but gives up if it never comes.
+        if (this.timeLeft < -8) this.finish(false, 'opponent-left', 0.5);
+      } else if (this.timeLeft <= 0) {
         const won = this.pf.hp >= (this.bf?.hp ?? 0);
         this.finish(won, 'timeout', 0.8);
       }
@@ -609,9 +652,10 @@ export class Game {
     const alive = this.player.crashed <= 0 && this.bot.crashed <= 0;
     this.crossPt = alive ? segmentIntersection(pa, this.player, ba, this.bot) : null;
     const crossing = this.crossPt != null;
+    this.pf.speedMod = this.active.speed > 0 ? 1.4 : 1;
+    if (this.cfg.net) return this.updateNetDuel(dt, wantCut, crossing);
     // Lower-skill bots saw more gently so new players can learn.
     this.bf.speedMod = 0.55 + 0.45 * this.cfg.bot!.skill;
-    this.pf.speedMod = this.active.speed > 0 ? 1.4 : 1;
     let botCut = false;
     if (crossing) {
       this.botBrain.cutDelay -= dt;
@@ -627,7 +671,13 @@ export class Game {
       }
       if (this.rng() < 0.15) sfx.saw();
     }
+    this.duelEffects(wantCut, crossing, res.aCutLanded, res.bCutLanded, res.winner);
+  }
+
+  private duelEffects(wantCut: boolean, crossing: boolean, aCutLanded: boolean, bCutLanded: boolean, winner: 'a' | 'b' | null) {
+    if (!this.bot) return;
     if (wantCut && !crossing) this.onToast('Cross strings first, then CUT!');
+    const res = { aCutLanded, bCutLanded, winner };
     if (res.aCutLanded) {
       sfx.cut();
       buzz(60, this.cfg.settings.vibration);
@@ -648,6 +698,147 @@ export class Game {
       this.free.push({ body: this.player, def: this.cfg.kite, spin: -2.5, t: 0 });
       sfx.lose();
       this.finish(false, 'was-cut', 2.2);
+    }
+  }
+
+  // ---------- Friend Battle (network) ----------
+
+  private pumpNet(dt: number) {
+    const net = this.cfg.net!;
+    for (const m of net.drain()) {
+      switch (m.t) {
+        case 'st':
+          this.remote = { ...m, at: this.t };
+          break;
+        case 'cut':
+          if (net.role === 'host') this.remoteCut = true;
+          break;
+        case 'shield':
+          if (net.role === 'host' && this.bf) this.bf.shield = 3.5;
+          if (this.bot) this.onToast(`${this.cfg.bot!.name} raised a shield!`);
+          break;
+        case 'duel':
+          if (net.role === 'guest') this.applyHostDuel(m);
+          break;
+        case 'bye':
+          if (!this.endResult) {
+            this.onToast(`${this.cfg.bot!.name} left the battle.`);
+            this.finish(true, 'opponent-left', 1.2);
+          }
+          break;
+      }
+    }
+    if (this.endResult) return;
+    // Connection watchdog.
+    this.netDeadFor = net.isAlive() ? 0 : this.netDeadFor + dt;
+    if (this.netDeadFor > 4 && this.countdown <= 0) {
+      this.onToast('Connection to your friend was lost.');
+      this.finish(true, 'opponent-left', 1.2);
+      return;
+    }
+    // Send our kite ~20 times a second, relative to our own anchor.
+    this.netSendIn -= dt;
+    if (this.netSendIn <= 0) {
+      this.netSendIn = 0.05;
+      const pa = this.playerAnchor();
+      const p = this.player;
+      const r3 = (v: number) => Math.round(v * 1000) / 1000;
+      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: this.active.speed > 0 ? 1 : 0 });
+    }
+  }
+
+  /** Place the friend's kite from their last update, mirrored into our view. */
+  private updateRemote(dt: number) {
+    const r = this.remote;
+    const bot = this.bot;
+    if (!r || !bot) return;
+    const ba = this.botAnchor();
+    const age = Math.min(0.15, this.t - r.at);
+    const tx = ba.x - (r.dx + r.vx * age);
+    const ty = ba.y + r.dy + r.vy * age;
+    const k = Math.min(1, dt * 18);
+    // Snap on big jumps (relaunch after a crash) instead of sliding across the sky.
+    if (Math.hypot(tx - bot.x, ty - bot.y) > 0.5) {
+      bot.x = tx;
+      bot.y = ty;
+    } else {
+      bot.x += (tx - bot.x) * k;
+      bot.y += (ty - bot.y) * k;
+    }
+    bot.vx = -r.vx;
+    bot.vy = r.vy;
+    bot.angle = -r.a;
+    bot.tension = r.tn;
+    bot.crashed = Math.max(0, r.cr - age);
+  }
+
+  private updateNetDuel(dt: number, wantCut: boolean, crossing: boolean) {
+    const net = this.cfg.net!;
+    const bf = this.bf!;
+    const bot = this.bot!;
+    if (net.role === 'guest') {
+      // The host runs the real duel; we only forward our actions.
+      if (wantCut) {
+        if (this.pf.cutCooldown <= 0) net.send({ t: 'cut' });
+        if (!crossing) this.onToast('Cross strings first, then CUT!');
+      }
+      this.pf.cutCooldown = Math.max(0, this.pf.cutCooldown - dt);
+      this.pf.shield = Math.max(0, this.pf.shield - dt);
+      bf.shield = Math.max(0, bf.shield - dt);
+      this.sparks(crossing);
+      return;
+    }
+    bf.speedMod = this.remote?.pw ? 1.4 : 1;
+    const bCut = this.remoteCut;
+    this.remoteCut = false;
+    const res = duelTick(this.pf, bf, { crossing, aSpeed: speedOf(this.player), bSpeed: this.remote?.sp ?? speedOf(bot), aCut: wantCut, bCut }, dt);
+    this.sparks(crossing);
+    let w: 'a' | 'b' | 'draw' | null = res.winner;
+    if (!w && this.timeLeft <= 0) w = Math.abs(this.pf.hp - bf.hp) < 0.5 ? 'draw' : this.pf.hp > bf.hp ? 'a' : 'b';
+    this.duelSendIn -= dt;
+    const ev = res.aCutLanded ? 'a' : res.bCutLanded ? 'b' : null;
+    if (this.duelSendIn <= 0 || ev || w) {
+      this.duelSendIn = 0.05;
+      const r1 = (v: number) => Math.round(v * 10) / 10;
+      net.send({ t: 'duel', ahp: r1(this.pf.hp), bhp: r1(bf.hp), ash: r1(this.pf.shield), bsh: r1(bf.shield), acl: r1(this.pf.cutCooldown), bcl: r1(bf.cutCooldown), w, ev, tl: r1(this.timeLeft) });
+    }
+    if (w === 'draw') this.finishDraw();
+    else if (w && !res.winner) this.finish(w === 'a', 'timeout', 0.8);
+    else this.duelEffects(wantCut, crossing, res.aCutLanded, res.bCutLanded, res.winner);
+  }
+
+  /** Guest: adopt the host's duel state. The host is "a"; we are "b". */
+  private applyHostDuel(m: Extract<NetMsg, { t: 'duel' }>) {
+    if (this.endResult || !this.bf) return;
+    this.pf.hp = m.bhp;
+    this.bf.hp = m.ahp;
+    this.pf.shield = m.bsh;
+    this.bf.shield = m.ash;
+    this.pf.cutCooldown = m.bcl;
+    this.bf.cutCooldown = m.acl;
+    if (Math.abs(this.timeLeft - m.tl) > 1) this.timeLeft = m.tl;
+    if (m.w === 'draw') return this.finishDraw();
+    const flip = (x: 'a' | 'b' | null) => (x === 'a' ? 'b' : x === 'b' ? 'a' : null);
+    const winner = flip(m.w);
+    if (winner && this.timeLeft <= 0.5 && !m.ev) {
+      this.finish(winner === 'a', 'timeout', 0.8);
+      return;
+    }
+    const ev = flip(m.ev);
+    this.duelEffects(false, this.crossPt != null, ev === 'a' || (winner === 'a'), ev === 'b' || (winner === 'b'), winner);
+  }
+
+  private finishDraw() {
+    this.onToast('Time! It\'s a draw.');
+    this.finish(false, 'draw', 0.8);
+  }
+
+  private sparks(crossing: boolean) {
+    if (crossing && this.crossPt) {
+      if (this.rng() < 0.5) {
+        this.particles.push({ x: this.crossPt.x, y: this.crossPt.y, vx: (this.rng() - 0.5) * 0.6, vy: (this.rng() - 0.3) * 0.6, life: 0.3, max: 0.3, color: '#fff7b0', size: 0.006 });
+      }
+      if (this.rng() < 0.15) sfx.saw();
     }
   }
 
@@ -773,6 +964,7 @@ export class Game {
 
   private finish(won: boolean, reason: GameResult['reason'], delay: number) {
     if (this.endResult) return;
+    this.countdown = 0;
     if (won && reason !== 'cut') this.score += Math.max(0, Math.round(this.timeLeft * 5));
     if (won && reason === 'goal') sfx.win();
     if (!won && reason === 'timeout') sfx.lose();

@@ -15,6 +15,9 @@ import { Encounter } from './game/encounter';
 import { SPECIES, speciesById, caughtToKiteDef, skyPower, kiteStats, powerUpCost, MAX_LEVEL, RARITY_COLOR, type CaughtKite } from './world/species';
 import { HOOKS, INTERACT_M, overpassPlacesQuery, parsePlaces, virtualPlacesNear, wildKitesNear, type HookType, type LatLng, type Place, type WildKite } from './world/spawns';
 import type { SkyMapView } from './world/skymapview';
+import { Room, isValidCode, normaliseCode, CODE_LENGTH } from './net/room';
+import { PROTOCOL_VERSION, type NetKite, type NetMsg, type NetPlayer } from './net/protocol';
+import type { NetLink } from './game/engine';
 
 // ---------------------------------------------------------------- state
 
@@ -458,6 +461,8 @@ interface PlayOpts {
   round?: number;
   arena?: Place;
   botKite?: KiteDef;
+  /** Friend Battle against a real player. */
+  friend?: { seed: number };
 }
 
 async function play(L: LevelDef, opts: PlayOpts = {}) {
@@ -508,13 +513,21 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
   if (!app.contains(canvas)) return; // user left while loading
 
   const startPowers = isDuel ? { shield: 1, speed: 1, magnet: 1 } : {};
+  let net: NetLink | undefined;
+  if (opts.friend) {
+    if (!FB) return friendBattle();
+    const room = FB.room;
+    const queue: NetMsg[] = [];
+    S.cleanup.push(room.on((m) => queue.push(m)));
+    net = { role: room.role, send: (m) => room.send(m), drain: () => queue.splice(0), isAlive: () => room.alive(5000) };
+  }
   const game = new Game(canvas, {
     level: L,
     mode: S.mode === 'ar' && S.video ? 'ar' : '2d',
     kite,
     bot: opts.bot ?? null,
     botKite: opts.botKite,
-    seed: (Date.now() ^ (L.id * 7919)) >>> 0,
+    seed: opts.friend?.seed ?? (Date.now() ^ (L.id * 7919)) >>> 0,
     settings: S.save.settings,
     video: S.mode === 'ar' ? S.video : null,
     handVideo: handInfo.video,
@@ -523,6 +536,7 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
     goalCoins: L.goalCoins,
     duration: L.duration,
     startPowers,
+    net,
   });
   S.game = game;
   (window as unknown as { __game: Game }).__game = game;
@@ -534,6 +548,7 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
   game.onToast = (m) => toast(m, 1500);
   game.onHud = (h: Hud) => updateHud(root, h, L);
   game.onEnd = (r) => {
+    if (opts.friend) return friendResult(r);
     if (r.reason === 'quit') return opts.arena ? home() : campaign();
     if (opts.arena) return arenaResult(opts.arena, r, opts.bot!);
     if (L.kind === 'tournament') return tournamentAfter(L, r, opts.bot!);
@@ -613,13 +628,13 @@ function pauseMenu(root: HTMLElement, game: Game, L: LevelDef, opts: PlayOpts) {
       <h2>Paused</h2>
       <p class="muted small">Take a break. Look around and stay safe.</p>
       <button class="btn block" id="resume">▶ Resume</button>
-      <button class="btn ghost block" id="restart">↻ Restart</button>
-      ${S.mode === 'ar' ? '<button class="btn ghost block" id="to2d">🌤️ Switch to 2D</button>' : ''}
-      <button class="btn ghost block" id="quit">🏠 Quit to Home</button>
+      ${opts.friend ? '<p class="small" style="color:var(--gold)">Friend Battle keeps going while this is open!</p>' : `<button class="btn ghost block" id="restart">↻ Restart</button>
+      ${S.mode === 'ar' ? '<button class="btn ghost block" id="to2d">🌤️ Switch to 2D</button>' : ''}`}
+      <button class="btn ghost block" id="quit">${opts.friend ? '🏳️ Give Up' : '🏠 Quit to Home'}</button>
     </div>`;
   $('.hud', root).appendChild(ov);
   ov.querySelector('#resume')!.addEventListener('click', () => (ov.remove(), game.setPaused(false)));
-  ov.querySelector('#restart')!.addEventListener('click', () => play(L, opts));
+  ov.querySelector('#restart')?.addEventListener('click', () => play(L, opts));
   ov.querySelector('#to2d')?.addEventListener('click', () => {
     S.mode = '2d';
     stopCamera();
@@ -1845,6 +1860,7 @@ function menuSheet() {
       <button data-mode="2d" class="${S.mode === '2d' ? 'on' : ''}">🌤️ 2D</button>
     </div>
     <div class="menu-grid">
+      <button data-m="friends" class="hot"><span>🤝</span>Friend Battle</button>
       <button data-m="campaign"><span>🎯</span>Training Levels</button>
       <button data-m="dex"><span>📖</span>Kite Dex</button>
       <button data-m="shop"><span>🪁</span>Kite Shop</button>
@@ -1865,6 +1881,7 @@ function menuSheet() {
     }),
   );
   const acts: Record<string, () => void> = {
+    friends: () => friendBattle(),
     campaign,
     dex: () => dexScreen('dex'),
     shop: () => kiteScreen(home),
@@ -1881,6 +1898,354 @@ function menuSheet() {
     free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Tap or flick up to jump, drag to steer.' }),
   };
   ov.querySelectorAll<HTMLElement>('[data-m]').forEach((b) => b.addEventListener('click', () => (sfx.click(), acts[b.dataset.m!]())));
+}
+
+
+// ---------------------------------------------------------------- Friend Battle (real-time multiplayer)
+
+interface FriendState {
+  room: Room;
+  friend: NetPlayer | null;
+  friendReady: boolean;
+  meReady: boolean;
+  round: number;
+  wins: number;
+  losses: number;
+  inGame: boolean;
+  /** Last known name of the friend, kept after they leave. */
+  friendName: string;
+  /** Set by whichever Friend Battle screen is showing. */
+  onChange: () => void;
+}
+let FB: FriendState | null = null;
+const FRIEND_LEVEL: LevelDef = { ...LEVELS[2], id: 3, title: 'Friend Battle', subtitle: 'Live 1 vs 1', duration: 120, bots: [], hint: 'Cross strings with your friend, then pull fast or hit CUT. Shield blocks cuts.' };
+
+const kitePower = (k: Pick<KiteDef, 'agility' | 'lift' | 'stability' | 'stringControl'>) => Math.round((k.agility + k.lift + k.stability + k.stringControl) * 250);
+
+function myNetPlayer(): NetPlayer {
+  const k = kiteDefFor(S.save.selectedKite);
+  return {
+    v: PROTOCOL_VERSION,
+    name: S.save.name || 'Player',
+    avatar: S.save.avatar,
+    power: kitePower(k),
+    kite: { name: k.name, colors: k.colors, tail: k.tail, agility: k.agility, lift: k.lift, stability: k.stability, stringControl: k.stringControl },
+  };
+}
+
+/** Never trust what the other phone sends: clamp numbers, check colours, trim text. */
+function cleanPlayer(p: NetPlayer): NetPlayer {
+  const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : d);
+  const col = (v: unknown, d: string) => (typeof v === 'string' && /^#[0-9a-f]{3,8}$/i.test(v) ? v : d);
+  const str = (v: unknown, d: string, n: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : d);
+  const k = (p?.kite ?? {}) as Partial<NetKite>;
+  const c = Array.isArray(k.colors) ? k.colors : [];
+  const kite: NetKite = {
+    name: str(k.name, 'Kite', 24),
+    colors: [col(c[0], '#ff3b3b'), col(c[1], '#ffd400'), col(c[2], '#2ecc71'), col(c[3], '#2f80ff')],
+    tail: col(k.tail, '#ff3bd4'),
+    agility: num(k.agility, 0.5),
+    lift: num(k.lift, 0.5),
+    stability: num(k.stability, 0.5),
+    stringControl: num(k.stringControl, 0.5),
+  };
+  return { v: typeof p?.v === 'number' ? p.v : 0, name: str(p?.name, 'Friend', 16), avatar: str(p?.avatar, '🙂', 4), power: kitePower(kite), kite };
+}
+
+const netKiteDef = (k: NetKite): KiteDef => ({ id: 'friend', price: 0, ...k });
+
+function bindRoom(room: Room) {
+  FB = { room, friend: null, friendReady: false, meReady: false, round: 0, wins: 0, losses: 0, inGame: false, friendName: 'Your friend', onChange: () => undefined };
+  const fb = FB;
+  const hello = (ack: boolean) => room.send({ t: 'hello', p: myNetPlayer(), ack });
+  room.on((m) => {
+    if (FB !== fb) return;
+    switch (m.t) {
+      case 'hello':
+        fb.friend = cleanPlayer(m.p);
+        fb.friendName = fb.friend.name;
+        if (fb.friend.v !== PROTOCOL_VERSION) toast('Your friend has a different app version: please both update.', 4000);
+        if (!m.ack) hello(true);
+        break;
+      case 'ready':
+        fb.friendReady = !!m.ready;
+        break;
+      case 'start':
+        if (room.role === 'guest' && !fb.inGame) {
+          if (!fb.meReady) return;
+          fb.round = m.round;
+          startFriendGame(m.seed >>> 0);
+        }
+        return;
+      case 'bye':
+        if (fb.inGame) return; // the game screen handles it
+        if (fb.friend) toast(`${fb.friend.name} left the room`);
+        fb.friend = null;
+        fb.friendReady = false;
+        break;
+      default:
+        return;
+    }
+    fb.onChange();
+  });
+  room.onStatus((st) => {
+    if (FB !== fb) return;
+    if (st === 'connected') hello(false);
+    else {
+      fb.friend = null;
+      fb.friendReady = false;
+    }
+    fb.onChange();
+  });
+  if (room.status === 'connected') hello(false);
+}
+
+function leaveRoom() {
+  FB?.room.close();
+  FB = null;
+}
+
+function setReady(on: boolean) {
+  if (!FB) return;
+  FB.meReady = on;
+  FB.room.send({ t: 'ready', ready: on });
+}
+
+/** In AR mode, make sure the camera is running before the battle starts. */
+function withCamera(then: () => void) {
+  if (S.mode === 'ar' && !(S.video && S.stream?.active)) permissionScreen(then);
+  else then();
+}
+
+/** Entry point: lobby if already in a room, otherwise Create / Join. */
+function friendBattle(joinCode = ''): void {
+  if (FB) return friendLobby();
+  show(`
+    ${header('Friend Battle')}
+    <div class="stack center" style="padding-top:2vh">
+      <div class="big-icon">🤝</div>
+      <h2>Battle a friend, live</h2>
+      <p class="muted small">Both phones need internet. One of you creates a room, the other joins with its code. You can be in the same park or in different cities.</p>
+      <button class="btn block" id="create" data-click>➕ Create Room</button>
+      <div class="card stack" style="width:100%">
+        <b>Join a friend's room</b>
+        <input class="field code-input" id="code" maxlength="${CODE_LENGTH + 2}" placeholder="CODE" value="${esc(joinCode)}" autocapitalize="characters" autocomplete="off" spellcheck="false" inputmode="text" />
+        <button class="btn blue block" id="join" data-click>Join ▶</button>
+      </div>
+      <p class="muted small" id="status"></p>
+    </div>`, { keepCamera: true });
+  onBack();
+  const status = $('#status');
+  const busy = (on: boolean, msg = '') => {
+    ($('#create') as HTMLButtonElement).disabled = on;
+    ($('#join') as HTMLButtonElement).disabled = on;
+    status.textContent = msg;
+  };
+  $('#create').addEventListener('click', async () => {
+    busy(true, 'Creating room…');
+    try {
+      const room = await Room.create();
+      if (!app.contains(status)) return room.close();
+      bindRoom(room);
+      friendLobby();
+    } catch (e) {
+      busy(false, (e as Error).message);
+    }
+  });
+  const join = async () => {
+    const code = normaliseCode(($('#code') as HTMLInputElement).value);
+    if (!isValidCode(code)) return busy(false, `Enter the ${CODE_LENGTH}-letter room code.`);
+    busy(true, 'Joining room…');
+    try {
+      const room = await Room.join(code);
+      if (!app.contains(status)) return room.close();
+      bindRoom(room);
+      friendLobby();
+    } catch (e) {
+      busy(false, (e as Error).message);
+    }
+  };
+  $('#join').addEventListener('click', join);
+  $('#code').addEventListener('keydown', (e) => (e as KeyboardEvent).key === 'Enter' && join());
+  if (joinCode) void join();
+}
+
+function playerCard(p: NetPlayer | null, tag: string, ready: boolean) {
+  if (!p) return `<div class="card fb-player waiting"><div class="fb-av">⏳</div><b>Waiting for friend…</b><span class="muted small">Share the room code</span></div>`;
+  return `<div class="card fb-player">
+      <div class="fb-av">${esc(p.avatar)}</div>
+      <b>${esc(p.name)}</b><span class="muted small">${tag}</span>
+      <img src="${kitePreview(netKiteDef(p.kite), 70)}" alt="" />
+      <span class="small">${esc(p.kite.name)} · ⚡${p.power}</span>
+      <span class="fb-ready ${ready ? 'on' : ''}">${ready ? '✔ Ready' : 'Not ready'}</span>
+    </div>`;
+}
+
+function friendLobby(): void {
+  const fb = FB;
+  if (!fb) return friendBattle();
+  fb.inGame = false;
+  const room = fb.room;
+  const host = room.role === 'host';
+  show(`
+    ${header('Friend Battle')}
+    <div class="stack center">
+      <div class="muted small">Room code</div>
+      <div class="room-code" id="roomcode">${room.code}</div>
+      <button class="btn purple sm" id="invite" data-click>📨 Invite Friend</button>
+      <div class="pill" id="netstatus"></div>
+      <div class="fb-vs" id="players"></div>
+      <div class="muted small" id="tally"></div>
+      <div class="row" style="width:100%">
+        <button class="btn ghost grow" id="kite" data-click>🪁 Change Kite</button>
+        <button class="btn ghost grow" id="mode" data-click></button>
+      </div>
+      <button class="btn block" id="go" data-click></button>
+      <button class="link" id="leave">Leave room</button>
+    </div>`, { keepCamera: true });
+  const render = () => {
+    if (!app.contains($('#players'))) return;
+    const me = myNetPlayer();
+    const meReady = host || fb.meReady;
+    const friendReady = host ? fb.friendReady : true;
+    $('#players').innerHTML = playerCard(me, host ? 'You · host' : 'You', meReady) + '<div class="fb-vsl">VS</div>' + playerCard(fb.friend, host ? 'Friend' : 'Host', fb.friend ? friendReady : false);
+    const st = room.status;
+    $('#netstatus').textContent = st === 'closed' ? '🔴 Room closed' : st === 'connected' ? `🟢 Connected${room.rtt ? ` · ${Math.round(room.rtt)} ms` : ''}` : '🟡 Waiting for a friend to join…';
+    $('#tally').textContent = fb.round ? `Rounds: ${fb.round} · You ${fb.wins} – ${fb.losses} ${fb.friend?.name ?? 'Friend'}` : 'Each battle lasts 2 minutes. Cut their string to win early!';
+    $('#mode').textContent = S.mode === 'ar' ? '📷 AR mode' : '🌤️ 2D mode';
+    const go = $('#go') as HTMLButtonElement;
+    if (st === 'closed') {
+      go.textContent = 'Find another room';
+      go.disabled = false;
+    } else if (host) {
+      go.textContent = !fb.friend ? 'Waiting for friend…' : fb.friendReady ? '⚔️ Start Battle!' : `Waiting for ${fb.friend.name} to be ready…`;
+      go.disabled = !fb.friend || !fb.friendReady;
+    } else {
+      go.textContent = fb.meReady ? 'Ready ✓ (waiting for host to start)' : "✋ I'm Ready";
+      go.disabled = !fb.friend;
+    }
+  };
+  fb.onChange = render;
+  const rttTimer = window.setInterval(render, 2000);
+  S.cleanup.push(() => clearInterval(rttTimer), () => (fb.onChange = () => undefined));
+  render();
+
+  const leave = () => {
+    leaveRoom();
+    home();
+  };
+  onBack(leave);
+  $('#leave').addEventListener('click', leave);
+  $('#invite').addEventListener('click', () => inviteFriend(room.code));
+  $('#kite').addEventListener('click', () => {
+    setReady(false);
+    kiteScreen(friendLobby, () => {
+      room.send({ t: 'hello', p: myNetPlayer(), ack: true });
+      friendLobby();
+    });
+  });
+  $('#mode').addEventListener('click', () => {
+    S.mode = S.mode === 'ar' ? '2d' : 'ar';
+    S.save.preferredMode = S.mode;
+    persist();
+    if (S.mode === '2d') stopCamera();
+    if (!host && fb.meReady) setReady(false);
+    render();
+  });
+  $('#go').addEventListener('click', () => {
+    if (room.status === 'closed') {
+      leaveRoom();
+      return friendBattle();
+    }
+    if (host) {
+      if (!fb.friend || !fb.friendReady) return;
+      withCamera(() => {
+        if (FB !== fb || !fb.friend || !fb.friendReady || room.status !== 'connected') return friendLobby();
+        const seed = (Math.random() * 2 ** 32) >>> 0;
+        fb.round++;
+        room.send({ t: 'start', seed, round: fb.round });
+        startFriendGame(seed);
+      });
+    } else if (fb.meReady) {
+      setReady(false);
+      render();
+    } else {
+      withCamera(() => {
+        if (FB !== fb) return friendBattle();
+        setReady(true);
+        friendLobby();
+      });
+    }
+  });
+}
+
+function inviteFriend(code: string) {
+  const web = /^https?:$/.test(location.protocol) && !nativeApp && !/^(localhost|127\.)/.test(location.hostname);
+  const url = web ? `${location.origin}${location.pathname}?room=${code}` : '';
+  const text = `Battle me in AR Kite Battle! 🪁 Open the game, tap Menu → Friend Battle → Join, and enter room code ${code}.`;
+  const nav = navigator as Navigator & { share?: (d: ShareData) => Promise<void> };
+  if (nav.share) {
+    nav.share({ title: 'AR Kite Battle', text, url: url || undefined }).catch(() => undefined);
+    return;
+  }
+  const all = url ? `${text} ${url}` : text;
+  navigator.clipboard?.writeText(all).then(
+    () => toast('Invite copied: paste it to your friend'),
+    () => toast(`Room code: ${code}`, 4000),
+  );
+}
+
+function startFriendGame(seed: number): void {
+  const fb = FB;
+  if (!fb?.friend) return friendLobby();
+  fb.inGame = true;
+  fb.meReady = false;
+  fb.friendReady = false;
+  const f = fb.friend;
+  const bot: BotDef = { name: f.name, avatar: f.avatar, kite: 'rainbow', skill: 1 };
+  void play(FRIEND_LEVEL, { bot, botKite: netKiteDef(f.kite), friend: { seed } });
+}
+
+function friendResult(r: GameResult): void {
+  const fb = FB;
+  const name = fb?.friend?.name ?? fb?.friendName ?? 'Your friend';
+  if (fb) fb.inGame = false;
+  if (r.reason === 'quit') {
+    if (fb) fb.losses++;
+    return friendLobby();
+  }
+  const draw = r.reason === 'draw';
+  if (fb && !draw) r.won ? fb.wins++ : fb.losses++;
+  const coins = r.won ? 150 : draw ? 80 : 50;
+  const xp = r.won ? 40 : draw ? 25 : 15;
+  S.save.coins += coins;
+  S.save.xp += xp;
+  persist();
+  const title = draw ? "It's a Draw!" : r.won ? (r.reason === 'opponent-left' ? 'You Win!' : r.reason === 'cut' ? 'Kite Cut!' : 'Victory!') : r.reason === 'was-cut' ? 'String Cut!' : 'Defeat';
+  const sub =
+    r.reason === 'opponent-left' ? `${esc(name)} left or lost connection.` : draw ? 'Both kites held on.' : r.won ? `You beat ${esc(name)}!` : `${esc(name)} won this round.`;
+  const stillHere = !!fb && fb.room.status === 'connected';
+  show(`
+    <div class="stack center" style="padding-top:3vh">
+      <div class="trophy">${r.won ? '🏆' : draw ? '🤝' : '🪁'}</div>
+      <div class="victory">${title}</div>
+      <div class="muted">${sub}</div>
+      ${fb ? `<div class="card"><div class="muted small">Score this session</div><div style="font-size:34px;font-weight:900">You ${fb.wins} – ${fb.losses}</div><div class="muted small">${esc(name)}</div></div>` : ''}
+      <div class="rewards"><div><b>🪙</b>+${coins}</div><div><b>⭐</b>+${xp} XP</div><div><b>❤️</b>${Math.round(r.hpLeft)} HP</div></div>
+      ${stillHere ? '<button class="btn block" id="again" data-click>⚔️ Battle Again</button>' : ''}
+      <div class="row" style="width:100%"><button class="btn ghost grow" id="leave">${stillHere ? 'Leave Room' : 'Back'}</button><button class="btn purple grow" id="share">Share</button></div>
+    </div>`, { keepCamera: true });
+  $('#again')?.addEventListener('click', friendLobby);
+  $('#leave').addEventListener('click', () => {
+    if (stillHere) {
+      leaveRoom();
+      home();
+    } else {
+      leaveRoom();
+      friendBattle();
+    }
+  });
+  $('#share').addEventListener('click', () => share(r.score, r.won ? `I just won a live kite battle against ${name}! 🪁` : `Epic live kite battle against ${name}! 🪁`));
 }
 
 /**
@@ -1918,4 +2283,10 @@ if (nativeApp) {
 if ('serviceWorker' in navigator && import.meta.env.PROD && !nativeApp) {
   navigator.serviceWorker.register('./sw.js').catch(() => undefined);
 }
-splash();
+// Tell a Friend Battle opponent right away when this app is closed.
+window.addEventListener('pagehide', () => FB?.room.send({ t: 'bye' }));
+const roomParam = normaliseCode(new URLSearchParams(location.search).get('room') ?? '');
+if (roomParam && isValidCode(roomParam) && S.save.name) {
+  history.replaceState(null, '', location.pathname);
+  friendBattle(roomParam);
+} else splash();

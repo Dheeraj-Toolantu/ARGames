@@ -7,18 +7,21 @@
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
-    "test": "vitest run"
+    "test": "vitest run",
+    "peer-server": "peerjs --port 9000 --path /"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",
     "@capacitor/app": "^9.0.2",
     "@capacitor/core": "^9.2.0",
     "@mediapipe/tasks-vision": "^1.5.0",
-    "maplibre-gl": "^5.24.2"
+    "maplibre-gl": "^5.24.2",
+    "peerjs": "^1.5.5"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.7.1",
     "@types/geojson": "^7946.0.16",
+    "peer": "^1.0.2",
     "typescript": "^7.1.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"

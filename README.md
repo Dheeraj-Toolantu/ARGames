@@ -40,6 +40,19 @@ The main screen is a live map of your real surroundings (MapLibre + OpenStreetMa
 - **Safety:** above ~30 km/h the game assumes you're in a vehicle and hides kites and stops. Speed and walking distance ignore normal GPS jitter. Places are only public parks and landmarks, and private-access places are skipped. Where OpenStreetMap has no data, virtual stops and arenas fill in.
 - **🕹️ Virtual Explore:** no GPS, or you'd rather not walk? Move around the map with the on-screen D-pad (or arrow keys).
 
+## 🤝 Friend Battle (real-time multiplayer)
+
+Battle a friend live, phone to phone: **Menu → Friend Battle**.
+
+1. One player taps **Create Room** and gets a 5-letter code. **Invite Friend** shares it (with a join link on the web version).
+2. The other player taps **Join** and types the code. You can be in the same park or in different cities; both phones just need internet.
+3. The guest taps **I'm Ready** and the host taps **Start Battle**. Each player sees their own kite on the left and their friend's on the right, with the same wind.
+4. Cross strings and saw or CUT. The first string to snap loses; after 2 minutes the higher HP wins. **Battle Again** keeps the room and the score.
+
+How it works: the phones talk directly over WebRTC (via [PeerJS](https://peerjs.com/)). PeerJS's free public server only introduces the two phones; if a network blocks direct links, PeerJS's free TURN relay passes the data through. Each phone simulates its own kite and sends its position 20 times a second. The **host's phone is the referee**: it runs the duel rules (`game/duel.ts`) and sends both HP bars to the guest, so the two screens always agree on who won. If a friend closes the app or loses connection, the other player wins by forfeit.
+
+To use your own signalling server instead of the public one, run `npm run peer-server` (port 9000) somewhere reachable, and build with `VITE_PEER_HOST`, `VITE_PEER_PORT`, `VITE_PEER_PATH` and `VITE_PEER_SECURE`.
+
 ## Training levels
 
 These are available from the Menu:
@@ -59,6 +72,7 @@ These are available from the Menu:
 | Parks / play zones | [OpenStreetMap](https://www.openstreetmap.org/copyright) via the Overpass API | Free |
 | Hand / fingertip tracking | [MediaPipe Tasks Vision](https://developers.google.com/edge/mediapipe) (on-device) | Free |
 | Camera | `getUserMedia` | Built into the browser |
+| Friend Battle networking | WebRTC via [PeerJS](https://peerjs.com/) (free public signalling + TURN) | Free |
 | Rendering, physics, AI | Custom Canvas 2D engine (this repo) | n/a |
 
 OpenStreetMap attribution is shown on the map, as its licence requires. For heavy production traffic, host your own tiles or use a paid OSM tile provider. The public OSM tile server has a fair-use policy.
@@ -66,7 +80,7 @@ OpenStreetMap attribution is shown on the map, as its licence requires. For heav
 ## Privacy and safety (BRD §14)
 
 - Camera frames are analysed on the device and are never uploaded or stored.
-- Location is used only when you tap **Use My Location**. It is never shown to other players.
+- Location is used only when you tap **Use My Location**. It is never shown to other players. Friend Battle sends only your player name, avatar, kite and in-game kite position, never your location.
 - Rewards are only placed in OSM parks. The game never asks you to visit roads, rooftops or private property, and never asks you to chase birds. The kite fight is entirely virtual.
 - Pause is always available, and the game pauses automatically when the app goes to the background.
 
@@ -92,7 +106,9 @@ src/
   input/hand.ts      MediaPipe fingertip tracking (point, flick, pinch)
   map/zones.ts       cities, parks, distance, GPS check-in rules, Overpass parsing
   map/mapview.ts     MapLibre map with zones and the player marker
-tests/               unit tests (physics, duel, scene, zones, saves, spawns, catching)
+  net/room.ts        Friend Battle rooms (PeerJS WebRTC, codes, heartbeat)
+  net/protocol.ts    messages exchanged between the two phones
+tests/               unit tests (physics, duel, scene, zones, saves, spawns, catching, rooms)
 ```
 
 ```bash
@@ -106,7 +122,7 @@ npm run build      # type-check + production build into dist/
 
 ## Not in this MVP yet (needs a backend or native app)
 
-- **Real-time online multiplayer and friend invites.** Opponents are bots for now. The duel rules are pure, deterministic functions (`game/duel.ts`), ready to run server-side.
+- **Matchmaking with strangers, and battles with more than 2 players.** Friend Battle is 1 vs 1 with a room code; arena and tournament opponents are still bots. Because the host's phone is the referee, a modified app could cheat; a server-side referee would be needed for ranked play.
 - **Google / Apple / phone sign-in, online leaderboards, server-side reward validation** (BRD FR-001, AC-07). Progress is currently saved in the browser.
 - **World-tracked AR with depth (ARCore / ARKit) and geospatial anchors.** The browser version uses camera overlay, gyroscope look and colour-based sky segmentation. The BRD recommends Unity AR Foundation for full native AR.
 - **Bird detection and ML segmentation models.** The current sky detector is a fast heuristic.
