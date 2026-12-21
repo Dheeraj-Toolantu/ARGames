@@ -7,6 +7,8 @@ export interface Settings {
   motionLook: boolean;
   lowPower: boolean;
   sensitivity: number;
+  /** Opt-in: share a rough location so nearby players can see and challenge you. */
+  showNearby: boolean;
 }
 
 export interface HistoryEntry {
@@ -95,6 +97,7 @@ export const defaultSave = (): SaveData => ({
     motionLook: true,
     lowPower: false,
     sensitivity: 1,
+    showNearby: false,
   },
   history: [],
   preferredMode: null,

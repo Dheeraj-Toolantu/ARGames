@@ -66,6 +66,30 @@ How it works: the phones talk directly over WebRTC (via [PeerJS](https://peerjs.
 
 To use your own signalling server instead of the public one, run `npm run peer-server` (port 9000) somewhere reachable, and build with `VITE_PEER_HOST`, `VITE_PEER_PORT`, `VITE_PEER_PATH` and `VITE_PEER_SECURE`.
 
+## 👥 Nearby players (opt-in)
+
+Tap **👥 Nearby** on the map to see other kite fliers within about 2 km, on the map and in a list, and **⚔️ Challenge** them. They get a pop-up with **Accept / Decline / Ignore player**; accepting drops you both into a Friend Battle, with no code to type.
+
+Privacy and safety rules (enforced in `src/net/nearby.ts`, not just the UI):
+
+- **Off by default.** Turning it on shows what will be shared first. It can be turned off from the same sheet or in Settings.
+- **Rough area only:** positions are snapped to a ~220 m grid on the phone before they are sent, and snapped again on receipt.
+- **Only name, avatar, Rank and battle-kite name** are shared. There is no chat. Each app start uses a new random id, so sessions can't be linked.
+- **Two-way:** you only see others while you are sharing a real GPS location yourself. Nothing is shared or shown in Virtual Explore (so nobody can teleport around to look for people), at vehicle speed, or while the app is in the background.
+- **Ephemeral:** there is no database table. Players are kept in Supabase Realtime *presence* and disappear when they close the app or turn the feature off.
+- Challenges are limited to one every 20 seconds, unanswered ones expire after 45 s, and **Ignore player** hides someone's challenges for the session.
+
+### Setting up Supabase (free tier)
+
+1. Create a project at [supabase.com](https://supabase.com) (free plan). Any region close to your players.
+2. In the project, open **Project Settings → API** (or **API Keys**) and copy the **Project URL** and the **anon** / **publishable** key. These are public client values, meant to be shipped in apps; do **not** use the `service_role` / secret key.
+3. Make sure Realtime allows public channels (**Realtime → Settings**: leave "private channels only" off). No tables or SQL are needed.
+4. In GitHub: **Settings → Secrets and variables → Actions → Variables**, add `SUPABASE_URL` and `SUPABASE_ANON_KEY`. The next APK / Pages build includes Nearby Players. Builds without them simply hide the feature.
+
+For local builds, put `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env.local`. To test without Supabase, run `npm run nearby-relay` and, in a dev build, set `localStorage['gy.nearbyRelay'] = 'ws://127.0.0.1:9100'`.
+
+The free tier allows 200 concurrent Realtime connections, enough for an early test group.
+
 ## Training stages
 
 These are under **Menu → Training**:
@@ -86,6 +110,7 @@ These are under **Menu → Training**:
 | Hand / fingertip tracking | [MediaPipe Tasks Vision](https://developers.google.com/edge/mediapipe) (on-device) | Free |
 | Camera | `getUserMedia` | Built into the browser |
 | Friend Battle networking | WebRTC via [PeerJS](https://peerjs.com/) (free public signalling + TURN) | Free |
+| Nearby players | [Supabase](https://supabase.com) Realtime presence (no database tables) | Free tier |
 | Rendering, physics, AI | Custom Canvas 2D engine (this repo) | n/a |
 
 OpenStreetMap attribution is shown on the map, as its licence requires. For heavy production traffic, host your own tiles or use a paid OSM tile provider. The public OSM tile server has a fair-use policy.
@@ -93,7 +118,7 @@ OpenStreetMap attribution is shown on the map, as its licence requires. For heav
 ## Privacy and safety (BRD §14)
 
 - Camera frames are analysed on the device and are never uploaded or stored.
-- Location is used only when you tap **Use My Location**. It is never shown to other players. Friend Battle sends only your player name, avatar, kite and in-game kite position, never your location.
+- Location is used only when you tap **Use My Location**. It is never shown to other players. Friend Battle sends only your player name, avatar, kite and in-game kite position, never your location. Nearby Players is opt-in and shares only a rough area (~220 m grid); see [Nearby players](#-nearby-players-opt-in).
 - Rewards are only placed in OSM parks. The game never asks you to visit roads, rooftops or private property, and never asks you to chase birds. The kite fight is entirely virtual.
 - Pause is always available, and the game pauses automatically when the app goes to the background.
 
@@ -121,7 +146,8 @@ src/
   map/mapview.ts     MapLibre map with zones and the player marker
   net/room.ts        Friend Battle rooms (PeerJS WebRTC, codes, heartbeat)
   net/protocol.ts    messages exchanged between the two phones
-tests/               unit tests (physics, duel, scene, zones, saves, spawns, catching, rooms)
+  net/nearby.ts      nearby players: cells, fuzzing, presence merge, Supabase + dev relay transports
+tests/               unit tests (physics, duel, scene, zones, saves, spawns, catching, rooms, nearby players)
 ```
 
 ```bash
@@ -135,7 +161,7 @@ npm run build      # type-check + production build into dist/
 
 ## Not in this MVP yet (needs a backend or native app)
 
-- **Matchmaking with strangers, and battles with more than 2 players.** Friend Battle is 1 vs 1 with a room code; arena and tournament opponents are still bots. Because the host's phone is the referee, a modified app could cheat; a server-side referee would be needed for ranked play.
+- **Random matchmaking and battles with more than 2 players.** Battles are 1 vs 1, with a friend (room code) or a nearby player (challenge); arena and Champion Cup opponents are computer-controlled. Because the host's phone is the referee, a modified app could cheat; a server-side referee would be needed for ranked play. Nearby Players has no reporting or blocking beyond "Ignore player" for the session.
 - **Google / Apple / phone sign-in, online leaderboards, server-side reward validation** (BRD FR-001, AC-07). Progress is currently saved in the browser.
 - **World-tracked AR with depth (ARCore / ARKit) and geospatial anchors.** The browser version uses camera overlay, gyroscope look and colour-based sky segmentation. The BRD recommends Unity AR Foundation for full native AR.
 - **Bird detection and ML segmentation models.** The current sky detector is a fast heuristic.

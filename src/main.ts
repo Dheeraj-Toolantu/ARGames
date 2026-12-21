@@ -18,6 +18,7 @@ import type { SkyMapView } from './world/skymapview';
 import { Room, isValidCode, normaliseCode, CODE_LENGTH } from './net/room';
 import { PROTOCOL_VERSION, type NetKite, type NetMsg, type NetPlayer } from './net/protocol';
 import type { NetLink } from './game/engine';
+import { Nearby, newSessionId, relayTransport, supabaseTransport, type NearbyMsg, type NearbyPlayer } from './net/nearby';
 
 // ---------------------------------------------------------------- state
 
@@ -1086,11 +1087,12 @@ function settingsScreen() {
       ${sw('occlusion', 'AR Occlusion', 'Kites fly behind trees and buildings seen by the camera')}
       ${sw('motionLook', 'Motion Look', 'Turn your phone to look around the AR sky')}
       ${sw('lowPower', 'Battery Saver', 'Fewer effects and less frequent scene analysis')}
+      ${nearbyAvailable() ? sw('showNearby', 'Show Me to Nearby Players', 'Players within ~2 km see your name, avatar and rough area (~200 m) and can challenge you. GPS mode only.') : ''}
       <div class="setting"><span>Steering Sensitivity</span><input type="range" min="0.5" max="1.6" step="0.1" value="${st.sensitivity}" id="sens" /></div>
     </div>
     <div class="card stack small" style="margin-top:12px">
       <b>Privacy</b>
-      <span class="muted">Camera frames are processed on this device and never uploaded or stored. Location is used only on the map screen when you tap "Use My Location", and is not shared with other players. Progress is stored in this browser.</span>
+      <span class="muted">Camera frames are processed on this device and never uploaded or stored. Location is used only on the map. It is never shared, unless you turn on "Show Me to Nearby Players": then only your rough area (about 200 m) is shared, while the app is open. Progress is stored in this browser.</span>
       <button class="btn ghost sm" id="reset">Delete my local data</button>
     </div>
     <div class="card small muted" style="margin-top:12px">
@@ -1102,6 +1104,7 @@ function settingsScreen() {
       const k = el.dataset.s as keyof typeof st;
       (st as unknown as Record<string, boolean>)[k] = (el as HTMLInputElement).checked;
       if (k === 'sound') setSound(st.sound);
+      if (k === 'showNearby') nearbySync();
       if (k === 'music') setMusic(st.music);
       if (k === 'handTracking' && !st.handTracking) {
         S.hand?.close();
@@ -1232,7 +1235,7 @@ function skyMap() {
         <button class="help-btn" data-help="map" aria-label="How it works">?</button>
       </div>
       <div class="coach hidden" id="coach"></div>
-      <div class="sm-status"><span class="pill small" id="loc">${WORLD.walk === 'gps' ? '📍 Finding you…' : '🕹️ Virtual explore'}</span></div>
+      <div class="sm-status"><span class="pill small" id="loc">${WORLD.walk === 'gps' ? '📍 Finding you…' : '🕹️ Virtual explore'}</span>${nearbyAvailable() ? '<button class="pill small" id="people"></button>' : ''}</div>
       <div class="sm-fast hidden" id="fast">🚗 You're moving too fast. Kites hide while you travel. Never play while driving or riding.</div>
       <div class="sm-nearby" id="nearby"></div>
       <button class="round sm-recenter hidden" id="recenter" aria-label="Recenter">🎯</button>
@@ -1251,6 +1254,7 @@ function skyMap() {
   $('#menu', root).addEventListener('click', () => (sfx.click(), menuSheet()));
   $('#me', root).addEventListener('click', () => (sfx.click(), profile()));
   $('#battle', root).addEventListener('click', () => (sfx.click(), battleSheet()));
+  root.querySelector('#people')?.addEventListener('click', () => (sfx.click(), nearbySheet()));
 
   const start: LatLng = WORLD.pos ?? { lat: S.city.lat, lng: S.city.lng };
   if (!WORLD.pos && WORLD.walk === 'virtual') WORLD.pos = { ...start, acc: 0 };
@@ -1274,6 +1278,7 @@ function skyMap() {
       $('#recenter', root).addEventListener('click', () => v.setFollow(true));
       if (WORLD.pos) v.setPlayer(WORLD.pos);
       refreshWorld();
+      showNearbyPlayers();
     })
     .catch((e) => {
       console.warn(e);
@@ -1282,6 +1287,7 @@ function skyMap() {
 
   if (WORLD.walk === 'gps') startGps();
   else setupDpad(root);
+  nearbySync();
 
   const timer = window.setInterval(() => alive && refreshWorld(), 4000);
   S.cleanup.push(() => clearInterval(timer));
@@ -1379,6 +1385,7 @@ function setPos(p: LatLng & { acc: number }) {
   if (loc) loc.textContent = WORLD.walk === 'gps' ? `📍 GPS ±${Math.round(p.acc)} m` : '🕹️ Virtual explore';
   document.getElementById('fast')?.classList.toggle('hidden', !WORLD.tooFast);
   refreshWorld();
+  nearbySync();
 }
 
 function setupDpad(root: HTMLElement) {
@@ -2205,6 +2212,255 @@ function battleSheet() {
   pick('arena', () => near && (ov.remove(), arenaSheet(near.p)));
 }
 
+
+// ---------------------------------------------------------------- Nearby players (opt-in, Supabase Realtime)
+
+const NB = {
+  nearby: null as Nearby | null,
+  starting: false,
+  players: [] as NearbyPlayer[],
+  /** Players whose challenges are ignored for this session. */
+  ignored: new Set<string>(),
+  lastChallengeAt: 0,
+  /** Room code of a challenge we sent and are waiting on. */
+  outgoing: null as null | { to: string; name: string; code: string },
+  incomingOpen: false,
+};
+
+function nearbyBackend(): { kind: 'supabase'; url: string; key: string } | { kind: 'relay'; url: string } | null {
+  const env = import.meta.env;
+  if (import.meta.env.DEV) {
+    const relay = localStorage.getItem('gy.nearbyRelay');
+    if (relay) return { kind: 'relay', url: relay };
+  }
+  const url = env.VITE_SUPABASE_URL as string | undefined;
+  const key = (env.VITE_SUPABASE_ANON_KEY ?? env.VITE_SUPABASE_PUBLISHABLE_KEY) as string | undefined;
+  return url && key ? { kind: 'supabase', url, key } : null;
+}
+const nearbyAvailable = () => !!nearbyBackend();
+
+/** Start, update or stop sharing, following the safety rules in net/nearby.ts. */
+function nearbySync() {
+  const on = S.save.settings.showNearby && nearbyAvailable();
+  const sharing = on && WORLD.walk === 'gps' && !!WORLD.pos && !WORLD.tooFast;
+  if (!on || WORLD.walk !== 'gps') {
+    if (NB.nearby) {
+      NB.nearby.stop();
+      NB.nearby = null;
+      NB.players = [];
+      showNearbyPlayers();
+    }
+    updatePeoplePill();
+    return;
+  }
+  if (!NB.nearby && !NB.starting && sharing) void startNearby();
+  NB.nearby?.setPosition(sharing ? WORLD.pos : null);
+  updatePeoplePill();
+}
+
+async function startNearby() {
+  const be = nearbyBackend();
+  if (!be) return;
+  NB.starting = true;
+  try {
+    const id = newSessionId();
+    const transport = be.kind === 'relay' ? relayTransport(be.url, id) : await supabaseTransport(be.url, be.key, id);
+    if (!S.save.settings.showNearby) return transport.close();
+    const nb = new Nearby(id, transport, () => {
+      const k = kiteDefFor(S.save.selectedKite);
+      return { name: S.save.name || 'Player', avatar: S.save.avatar, rank: trainerLevel(), kite: k.name };
+    });
+    nb.onPlayers = (list) => {
+      NB.players = list;
+      showNearbyPlayers();
+    };
+    nb.onMessage = onNearbyMsg;
+    NB.nearby = nb;
+    nearbySync();
+  } catch (e) {
+    console.warn(e);
+    toast('Nearby players are unavailable right now');
+  } finally {
+    NB.starting = false;
+  }
+}
+
+function updatePeoplePill() {
+  const el = document.getElementById('people');
+  if (!el) return;
+  const st = S.save.settings;
+  el.textContent = !st.showNearby ? '👥 Nearby: off' : WORLD.walk !== 'gps' ? '👥 Needs GPS' : WORLD.tooFast ? '👥 Paused' : `👥 ${NB.players.length} nearby`;
+  el.classList.toggle('on', st.showNearby && NB.players.length > 0);
+}
+
+function showNearbyPlayers() {
+  WORLD.view?.setPlayers(NB.players, (id) => {
+    const p = NB.players.find((x) => x.id === id);
+    if (p) playerSheet(p);
+  });
+  updatePeoplePill();
+  const list = document.getElementById('nb-list');
+  if (list) list.innerHTML = nearbyListHtml();
+}
+
+const fmtNear = (m: number) => (m < 1000 ? `~${m} m` : `~${(m / 1000).toFixed(1)} km`);
+
+function nearbyListHtml() {
+  if (!NB.players.length) return '<p class="muted small">No one nearby right now. Players who turn this on within about 2 km show up here and on the map.</p>';
+  return NB.players
+    .map(
+      (p) => `<div class="nb-row"><span class="nb-av">${esc(p.avatar)}</span><span class="grow"><b>${esc(p.name)}</b><br/><small class="muted">Rank ${p.rank} · ${esc(p.kite)} · ${fmtNear(p.distM)}</small></span><button class="btn sm" data-challenge="${esc(p.id)}">⚔️</button></div>`,
+    )
+    .join('');
+}
+
+function nearbySheet() {
+  const st = S.save.settings;
+  if (!st.showNearby) {
+    const ov = sheet(`
+      <div style="font-size:46px">👥</div>
+      <h2>Nearby players</h2>
+      <div class="help-lines">
+        <p>👀 See other kite fliers within about 2 km, and challenge them to a live battle.</p>
+        <p>📍 Others only see your <b>rough area</b> (about 200 m), never your exact spot. Only your name, avatar, Rank and battle kite are shared.</p>
+        <p>🔒 You're only visible while this is on and the map is using GPS. It pauses when you're in a vehicle, and you vanish when you close the app.</p>
+        <p>🙋 Only share with people you'd be happy to meet in a public park.</p>
+      </div>
+      <button class="btn block" id="nb-on">Turn on</button>
+      <button class="btn ghost block" data-close>Not now</button>`);
+    ov.querySelector('#nb-on')!.addEventListener('click', () => {
+      st.showNearby = true;
+      persist();
+      ov.remove();
+      if (WORLD.walk !== 'gps') toast('Nearby players need GPS: Menu → Use GPS', 3500);
+      nearbySync();
+      nearbySheet();
+    });
+    return;
+  }
+  const ov = sheet(`
+    <h2>👥 Nearby players</h2>
+    ${WORLD.walk !== 'gps' ? '<p class="small">📍 Switch to GPS (Menu → Use GPS) to see and be seen by nearby players.</p>' : WORLD.tooFast ? '<p class="small">🚗 Paused while you are moving fast.</p>' : ''}
+    <div class="nb-list" id="nb-list">${nearbyListHtml()}</div>
+    <p class="muted small">Others see your rough area only (about 200 m).</p>
+    <button class="btn ghost block" id="nb-off">Turn off (hide me)</button>
+    <button class="btn ghost block" data-close>Close</button>`);
+  ov.querySelector('#nb-off')!.addEventListener('click', () => {
+    st.showNearby = false;
+    persist();
+    nearbySync();
+    ov.remove();
+    toast('You are hidden from nearby players');
+  });
+  ov.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-challenge]');
+    if (!b) return;
+    const p = NB.players.find((x) => x.id === b.dataset.challenge);
+    if (p) void challengePlayer(p);
+  });
+}
+
+function playerSheet(p: NearbyPlayer) {
+  const ov = sheet(`
+    <div style="font-size:52px">${esc(p.avatar)}</div>
+    <h2>${esc(p.name)}</h2>
+    <div class="muted small">Rank ${p.rank} · flies ${esc(p.kite)} · ${fmtNear(p.distM)} away</div>
+    <button class="btn block" id="ch">⚔️ Challenge to a battle</button>
+    <button class="btn ghost block" data-close>Close</button>`);
+  ov.querySelector('#ch')!.addEventListener('click', () => void challengePlayer(p));
+}
+
+async function challengePlayer(p: NearbyPlayer) {
+  const nb = NB.nearby;
+  if (!nb) return;
+  const wait = 20000 - (Date.now() - NB.lastChallengeAt);
+  if (wait > 0) return toast(`Wait ${Math.ceil(wait / 1000)} s before sending another challenge`);
+  NB.lastChallengeAt = Date.now();
+  if (FB) leaveRoom();
+  toast(`Creating a battle room for ${p.name}…`);
+  try {
+    const room = await Room.create();
+    bindRoom(room);
+    NB.outgoing = { to: p.id, name: p.name, code: room.code };
+    const me = myNearbyProfile(nb);
+    if (me) nb.send({ t: 'challenge', to: p.id, from: me, code: room.code });
+    friendLobby();
+    toast(`Challenge sent to ${p.name}! Waiting for them to accept…`, 3500);
+  } catch (e) {
+    toast((e as Error).message, 3500);
+  }
+}
+
+function myNearbyProfile(nb: Nearby) {
+  const pos = WORLD.pos;
+  if (!pos) return null;
+  const k = kiteDefFor(S.save.selectedKite);
+  return { id: nb.id, name: S.save.name || 'Player', avatar: S.save.avatar, rank: trainerLevel(), kite: k.name, lat: pos.lat, lng: pos.lng, at: Date.now() };
+}
+
+function onNearbyMsg(m: NearbyMsg) {
+  const nb = NB.nearby;
+  if (!nb) return;
+  if (m.t === 'decline') {
+    if (NB.outgoing && NB.outgoing.code === m.code && NB.outgoing.to === m.from) {
+      const name = NB.outgoing.name;
+      NB.outgoing = null;
+      if (FB && FB.room.code === m.code && !FB.friend) {
+        leaveRoom();
+        if (document.getElementById('roomcode')) home();
+      }
+      toast(m.busy ? `${name} is busy right now` : `${name} declined the challenge`, 3000);
+    }
+    return;
+  }
+  // Incoming challenge.
+  const from = m.from;
+  const reply = (busy: boolean) => nb.send({ t: 'decline', to: from.id, from: nb.id, code: m.code, busy });
+  if (NB.ignored.has(from.id)) return;
+  if (NB.incomingOpen || FB || S.game || !document.getElementById('skymap')) return reply(true);
+  NB.incomingOpen = true;
+  sfx.power();
+  buzz([60, 40, 60], S.save.settings.vibration);
+  const ov = sheet(`
+    <div style="font-size:52px">${esc(from.avatar)}</div>
+    <h2>${esc(from.name)} challenges you!</h2>
+    <div class="muted small">Rank ${from.rank} · flies ${esc(from.kite)}</div>
+    <button class="btn block" id="acc">⚔️ Accept</button>
+    <div class="row" style="width:100%"><button class="btn ghost grow" id="dec">Decline</button><button class="btn ghost grow" id="ign">Ignore player</button></div>`);
+  let answered = false;
+  const close = (fn?: () => void) => {
+    answered = true;
+    NB.incomingOpen = false;
+    ov.remove();
+    fn?.();
+  };
+  const expire = window.setTimeout(() => !answered && close(() => reply(false)), 45000);
+  // Tapping outside the sheet closes it: treat that as a decline.
+  ov.addEventListener('click', (e) => {
+    if (e.target === ov && !answered) {
+      answered = true;
+      NB.incomingOpen = false;
+      reply(false);
+    }
+  });
+  S.cleanup.push(() => {
+    clearTimeout(expire);
+    if (!answered) {
+      NB.incomingOpen = false;
+      reply(true);
+    }
+  });
+  ov.querySelector('#acc')!.addEventListener('click', () => close(() => friendBattle(m.code)));
+  ov.querySelector('#dec')!.addEventListener('click', () => close(() => reply(false)));
+  ov.querySelector('#ign')!.addEventListener('click', () =>
+    close(() => {
+      NB.ignored.add(from.id);
+      reply(false);
+      toast(`You won't see challenges from ${from.name} this session`);
+    }),
+  );
+}
+
 // ---------------------------------------------------------------- Friend Battle (real-time multiplayer)
 
 interface FriendState {
@@ -2587,6 +2843,11 @@ if (nativeApp) {
 if ('serviceWorker' in navigator && import.meta.env.PROD && !nativeApp) {
   navigator.serviceWorker.register('./sw.js').catch(() => undefined);
 }
+// Stop sharing with nearby players while the app is in the background.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) NB.nearby?.setPosition(null);
+  else nearbySync();
+});
 // Tell a Friend Battle opponent right away when this app is closed.
 window.addEventListener('pagehide', () => FB?.room.send({ t: 'bye' }));
 const roomParam = normaliseCode(new URLSearchParams(location.search).get('room') ?? '');

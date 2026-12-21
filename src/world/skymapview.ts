@@ -37,6 +37,7 @@ export class SkyMapView {
   private player: maplibregl.Marker;
   private wild = new Map<string, maplibregl.Marker>();
   private places = new Map<string, { m: maplibregl.Marker; state: string }>();
+  private others = new Map<string, { m: maplibregl.Marker; key: string }>();
   private follow = true;
   private fellBack = false;
   private rangeM: number;
@@ -151,6 +152,38 @@ export class SkyMapView {
       });
       const m = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([p.lng, p.lat]).addTo(this.map);
       this.places.set(p.id, { m, state });
+    }
+  }
+
+  /** Other players nearby (positions are already rough). */
+  setPlayers(list: { id: string; name: string; avatar: string; lat: number; lng: number }[], onClick: (id: string) => void) {
+    const keep = new Set(list.map((p) => p.id));
+    for (const [id, v] of this.others) {
+      if (!keep.has(id)) {
+        v.m.remove();
+        this.others.delete(id);
+      }
+    }
+    for (const p of list) {
+      const key = `${p.lat},${p.lng},${p.name},${p.avatar}`;
+      const cur = this.others.get(p.id);
+      if (cur?.key === key) continue;
+      cur?.m.remove();
+      const el = document.createElement('button');
+      el.className = 'sm-other';
+      el.dataset.other = p.id;
+      el.setAttribute('aria-label', `Player ${p.name}`);
+      const av = document.createElement('span');
+      av.textContent = p.avatar;
+      const nm = document.createElement('b');
+      nm.textContent = p.name;
+      el.append(av, nm);
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onClick(p.id);
+      });
+      const m = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([p.lng, p.lat]).addTo(this.map);
+      this.others.set(p.id, { m, key });
     }
   }
 

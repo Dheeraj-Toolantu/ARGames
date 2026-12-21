@@ -8,13 +8,15 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "test": "vitest run",
-    "peer-server": "peerjs --port 9000 --path /"
+    "peer-server": "peerjs --port 9000 --path /",
+    "nearby-relay": "node scripts/nearby-relay.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",
     "@capacitor/app": "^9.0.2",
     "@capacitor/core": "^9.2.0",
     "@mediapipe/tasks-vision": "^1.5.0",
+    "@supabase/supabase-js": "^2.120.1",
     "maplibre-gl": "^5.24.2",
     "peerjs": "^1.5.5"
   },
@@ -24,6 +26,7 @@
     "peer": "^1.0.2",
     "typescript": "^7.1.2",
     "vite": "^8.4.4",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "ws": "^8.23.4"
   }
 }

@@ -350,3 +350,13 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
 .tut-steps i { width: 34px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.25); }
 .tut-steps i.on { background: var(--gold); }
 .tut-list { text-align: left; gap: 10px; font-size: 15px; }
+
+/* Nearby players */
+.sm-status { display: flex; gap: 6px; align-items: center; }
+#people.on { background: #2ecc71; color: #062b14; }
+.sm-other { display: grid; justify-items: center; gap: 2px; }
+.sm-other span { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-size: 24px; background: #fff; border: 3px solid #2ecc71; box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35); }
+.sm-other b { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: rgba(15, 10, 60, 0.85); color: #fff; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nb-list { width: 100%; display: grid; gap: 8px; max-height: 45vh; overflow: auto; text-align: left; }
+.nb-row { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 14px; background: rgba(255, 255, 255, 0.07); }
+.nb-av { font-size: 28px; }
