@@ -1,6 +1,6 @@
 # GameYudhh · AR Kite Battle
 
-**Fly · Fight · Collect.** A browser-first AR kite game. Fly a virtual kite in your real sky through the phone camera, or play without a camera in a 2D sky. You control it with your fingertips.
+**Fly · Fight · Collect.** A location-based AR kite game. Explore a real-world map, find wild kites near you, catch them by flicking a hook with your fingertip (through the camera in AR, or in a 2D sky), spin Kite Stops at real landmarks and battle champions at Sky Arenas in real parks.
 
 This is the MVP from the BRD (Appendix A), built as an installable web app (PWA) so it runs on Android, iPhone and desktop with no app-store install.
 
@@ -27,15 +27,28 @@ On a phone, the camera only works over **HTTPS**. The easiest way to get HTTPS i
 - **🌤️ No Camera (2D):** a drawn sky with a city skyline, the same scoring and the same progression.
 - **☝️ Fingertip tracking** (Settings): MediaPipe Hand Landmarker runs on-device. In AR mode it uses the rear camera, so you hold your hand in front of the phone. In 2D mode it uses the front camera.
 
-## Levels
+## Sky Map: explore, catch, battle
+
+The main screen is a live map of your real surroundings (MapLibre + OpenStreetMap), with your avatar following your GPS.
+
+- **🪁 Wild kites** appear around you and move to new spots every 10 minutes. Spawns are generated from your map cell and the current time, so two players standing in the same place see the same kites, with no server needed. There are 11 original species, from common *Patang* to the legendary *Golden Makar*.
+- **Catching:** walk within ~70 m and tap a kite. It flutters in your sky, in AR through the camera or in 2D. **Flick a hook up with your fingertip** to throw it. Land inside the shrinking coloured ring for *Nice / Great / Excellent* bonuses, and circle the hook before flicking for a *Curve* bonus. The hook wobbles up to 3 times; the kite may break free or fly away. Silver and Golden hooks catch better. With fingertip tracking on, an index-finger flick in front of the camera throws too.
+- **🎐 Kite Stops** are real public landmarks (artworks, monuments, fountains, viewpoints) from OpenStreetMap. Spin one for hooks, coins and XP; it refills after 5 minutes.
+- **🏟️ Sky Arenas** are real named parks. Challenge the champion in a string duel with your battle kite. A win gives coins, Golden Hooks and XP, and the arena then rests for an hour.
+- **Kites / Kite Dex:** see your collection with Sky Power (SP), power kites up with coins, choose your battle kite, release extras, and fill the 11-entry Dex.
+- **Bag:** hook inventory and a coin shop. Every 1 km walked with GPS gives +10 hooks and +100 coins.
+- **Safety:** above ~30 km/h the game assumes you're in a vehicle and hides kites and stops. Speed and walking distance ignore normal GPS jitter. Places are only public parks and landmarks, and private-access places are skipped. Where OpenStreetMap has no data, virtual stops and arenas fill in.
+- **🕹️ Virtual Explore:** no GPS, or you'd rather not walk? Move around the map with the on-screen D-pad (or arrow keys).
+
+## Training levels
+
+These are available from the Menu:
 
 1. **Sky Training:** learn to jump and steer, collect 10 coins.
 2. **Wind Challenge:** gusty, simulated wind; collect 20 coins in 90 s. Power-ups appear.
 3. **Kite Battle:** a string duel against a bot. When the strings cross, the faster pull "saws" the other string; CUT gives a burst, and Shield blocks it.
-4. **GPS City Challenge:** a free map (MapLibre + OpenStreetMap). The game finds named public parks near you through the OSM Overpass API, or you pick a city (Mumbai, Delhi, Ahmedabad, Jaipur, Bengaluru). Fly at 3 places. A real check-in, when GPS puts you inside the park, pays 2× coins. A virtual visit always works.
-5. **Multiplayer Tournament:** 3 duels in a row against stronger rivals, then the winner screen, rewards and Share Victory.
-
-Also included: kite shop (5 kites with different stats), coins, gems, XP, stars, badges, profile, leaderboard, settings, a shareable score card image, and offline support (service worker).
+4. **GPS City Challenge:** fly at 3 parks near you or in a chosen city.
+5. **Multiplayer Tournament:** 3 duels in a row against stronger rivals.
 
 ## Free / open tech used
 
@@ -61,7 +74,11 @@ OpenStreetMap attribution is shown on the map, as its licence requires. For heav
 
 ```
 src/
-  main.ts            screens & flow (splash → sign-in → home → kite → camera → scan → play → results)
+  main.ts            screens & flow (Sky Map, catch, stops, arenas, dex, bag, training levels, results)
+  world/species.ts   wild kite species, stats, Sky Power
+  world/spawns.ts    deterministic spawns, stops/arenas (OSM + virtual), catch maths
+  world/skymapview.ts  player-following MapLibre map with markers
+  game/encounter.ts  catch mini-game (fingertip flick, ring, curve, wobble)
   data.ts            kites, bots, level definitions
   storage.ts         local save data, stars, unlocks
   audio.ts           synthesised sound effects and music
@@ -75,7 +92,7 @@ src/
   input/hand.ts      MediaPipe fingertip tracking (point, flick, pinch)
   map/zones.ts       cities, parks, distance, GPS check-in rules, Overpass parsing
   map/mapview.ts     MapLibre map with zones and the player marker
-tests/game.test.ts   unit tests (physics, duel, scene, zones, saves)
+tests/               unit tests (physics, duel, scene, zones, saves, spawns, catching)
 ```
 
 ```bash

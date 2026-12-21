@@ -6,9 +6,15 @@ import { kitePreview } from './game/render';
 import { attachVideo, openCamera, stopStream } from './ar/camera';
 import { SceneAnalyzer } from './ar/scene';
 import { HandTracker } from './input/hand';
-import { sfx, setMusic, setSound } from './audio';
+import { buzz, sfx, setMusic, setSound } from './audio';
+import { App as CapApp } from '@capacitor/app';
 import { CITIES, canCheckIn, distanceM, fetchNearbyParks, formatDistance, nearestCity, type City, type Zone } from './map/zones';
 import type { MapHandle } from './map/mapview';
+import type { KiteDef } from './data';
+import { Encounter } from './game/encounter';
+import { SPECIES, speciesById, caughtToKiteDef, skyPower, kiteStats, powerUpCost, MAX_LEVEL, RARITY_COLOR, type CaughtKite } from './world/species';
+import { HOOKS, INTERACT_M, overpassPlacesQuery, parsePlaces, virtualPlacesNear, wildKitesNear, type HookType, type LatLng, type Place, type WildKite } from './world/spawns';
+import type { SkyMapView } from './world/skymapview';
 
 // ---------------------------------------------------------------- state
 
@@ -102,11 +108,25 @@ function onBack(fn: () => void = home) {
 }
 
 const kiteImgCache = new Map<string, string>();
+/** Resolve a kite id: shop kites ("rainbow"), caught kites ("c:<uid>") or species ("s:<id>"). */
+function kiteDefFor(id: string): KiteDef {
+  if (id.startsWith('c:')) {
+    const c = S.save.collection.find((k) => 'c:' + k.uid === id);
+    if (c) return caughtToKiteDef(c);
+    return kiteById('rainbow');
+  }
+  if (id.startsWith('s:')) {
+    const sp = speciesById(id.slice(2));
+    return { id, name: sp.name, colors: sp.colors, tail: sp.tail, price: 0, ...kiteStats(sp, 1) };
+  }
+  return kiteById(id);
+}
 const kiteImg = (id: string, size = 120) => {
   const k = `${id}:${size}`;
-  if (!kiteImgCache.has(k)) kiteImgCache.set(k, kitePreview(kiteById(id), size));
+  if (!kiteImgCache.has(k)) kiteImgCache.set(k, kitePreview(kiteDefFor(id), size));
   return kiteImgCache.get(k)!;
 };
+const speciesImg = (id: string, size = 80) => kiteImg('s:' + id, size);
 
 // ---------------------------------------------------------------- splash & sign-in
 
@@ -157,12 +177,19 @@ function signIn() {
 
 // ---------------------------------------------------------------- home
 
+/** Main screen: the location-based Sky Map. */
 function home() {
+  skyMap();
+}
+
+/** The original 5-level training campaign. */
+function campaign() {
   S.tour = null;
   const s = S.save;
   const lv = levelOf(s.xp);
   show(`
     <div class="topbar">
+      <button class="back" id="tomap" aria-label="Back to Sky Map">←</button>
       <div class="avatar">${s.avatar}</div>
       <div class="grow"><b>${esc(s.name)}</b><div class="muted small">Lv.${lv} · ${s.xp} XP</div></div>
       <span class="pill">🪙 ${s.coins}</span><span class="pill">💎 ${s.gems}</span>
@@ -220,7 +247,7 @@ function home() {
     }),
   );
   const go: Record<string, () => void> = {
-    kites: () => kiteScreen(home),
+    kites: () => kiteScreen(campaign),
     map: () => mapScreen(),
     board: () => leaderboard(),
     profile: () => profile(),
@@ -228,6 +255,7 @@ function home() {
     free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Tap or flick up to jump, drag to steer.' } as LevelDef),
   };
   $$('[data-go]').forEach((b) => b.addEventListener('click', () => (sfx.click(), go[b.dataset.go!]())));
+  $('#tomap').addEventListener('click', home);
 }
 
 // ---------------------------------------------------------------- level flow
@@ -428,11 +456,13 @@ interface PlayOpts {
   zone?: Zone;
   checkedIn?: boolean;
   round?: number;
+  arena?: Place;
+  botKite?: KiteDef;
 }
 
 async function play(L: LevelDef, opts: PlayOpts = {}) {
   const isDuel = L.kind === 'duel' || L.kind === 'tournament';
-  const kite = kiteById(S.save.selectedKite);
+  const kite = kiteDefFor(S.save.selectedKite);
   const root = show(
     `<div class="game">
       <canvas class="main"></canvas>
@@ -467,6 +497,7 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
     { raw: true, keepCamera: true },
   );
   if (S.mode === '2d') stopCamera();
+  keepVideoAlive(root);
   const canvas = $('canvas.main', root) as HTMLCanvasElement;
   const handInfo = await ensureHand();
   if (handInfo.video && handInfo.mirror) {
@@ -482,6 +513,7 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
     mode: S.mode === 'ar' && S.video ? 'ar' : '2d',
     kite,
     bot: opts.bot ?? null,
+    botKite: opts.botKite,
     seed: (Date.now() ^ (L.id * 7919)) >>> 0,
     settings: S.save.settings,
     video: S.mode === 'ar' ? S.video : null,
@@ -502,7 +534,8 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
   game.onToast = (m) => toast(m, 1500);
   game.onHud = (h: Hud) => updateHud(root, h, L);
   game.onEnd = (r) => {
-    if (r.reason === 'quit') return home();
+    if (r.reason === 'quit') return opts.arena ? home() : campaign();
+    if (opts.arena) return arenaResult(opts.arena, r, opts.bot!);
     if (L.kind === 'tournament') return tournamentAfter(L, r, opts.bot!);
     results(L, r, opts);
   };
@@ -678,7 +711,8 @@ function results(L: LevelDef, r: GameResult, opts: PlayOpts) {
   $('#cont').addEventListener('click', () => {
     if (opts.zone) return mapScreen();
     if (r.won && nextL && L.id > 0) return startLevel(nextL);
-    home();
+    if (L.id === 0) home();
+    else campaign();
   });
   $('#retry').addEventListener('click', () => (opts.zone ? play(L, opts) : startLevel(L)));
   $('#share').addEventListener('click', () => share(r.score, r.won ? `I scored ${r.score} in ${L.title}!` : `I scored ${r.score} in ${L.title}.`));
@@ -704,7 +738,7 @@ function tournamentRound(L: LevelDef) {
       <button class="btn ghost block" id="quit">Leave Tournament</button>
     </div>`, { keepCamera: true });
   $('#go').addEventListener('click', () => play(L, { bot, round: t.round }));
-  $('#quit').addEventListener('click', home);
+  $('#quit').addEventListener('click', campaign);
 }
 
 function tournamentAfter(L: LevelDef, r: GameResult, bot: BotDef) {
@@ -722,7 +756,7 @@ function tournamentAfter(L: LevelDef, r: GameResult, bot: BotDef) {
         <button class="btn ghost block" id="home">Home</button>
       </div>`);
     $('#again').addEventListener('click', () => startLevel(L));
-    $('#home').addEventListener('click', home);
+    $('#home').addEventListener('click', campaign);
     return;
   }
   t.round++;
@@ -752,7 +786,7 @@ function tournamentAfter(L: LevelDef, r: GameResult, bot: BotDef) {
     </div>`);
   $('#claim').addEventListener('click', () => {
     toast('Rewards added to your wallet!');
-    home();
+    campaign();
   });
   $('#share').addEventListener('click', () => share(t.total, 'I just won the AR Kite Battle tournament!'));
 }
@@ -772,7 +806,7 @@ function mapScreen() {
     <div class="safety small" style="margin-bottom:10px"><span>🛡️</span><span>Only public parks are used. Visit in person only when it's safe and allowed; otherwise use a virtual visit. Never play on roads, rooftops or private property.</span></div>
     <div class="stack" id="zones"><p class="muted center">Loading map…</p></div>
   `);
-  onBack();
+  onBack(campaign);
   let map: MapHandle | null = null;
   import('./map/mapview')
     .then(({ createMap }) => {
@@ -1051,11 +1085,836 @@ async function share(score: number, text: string) {
   }
 }
 
+// ---------------------------------------------------------------- Sky Map (location-based play)
+
+const WORLD = {
+  walk: null as null | 'gps' | 'virtual',
+  pos: null as null | (LatLng & { acc: number }),
+  watchId: null as number | null,
+  lastFix: null as null | (LatLng & { t: number; acc: number }),
+  tooFast: false,
+  places: [] as Place[],
+  placesCenter: null as LatLng | null,
+  placesLoading: false,
+  view: null as SkyMapView | null,
+  wild: [] as WildKite[],
+  hook: 'hook' as HookType,
+};
+
+(window as unknown as { __world: typeof WORLD }).__world = WORLD; // inspection hook for automated tests
+
+const STOP_COOLDOWN_MS = 5 * 60 * 1000;
+const ARENA_COOLDOWN_MS = 60 * 60 * 1000;
+const ARENA_LOSS_COOLDOWN_MS = 5 * 60 * 1000;
+/** Faster than this (m/s, ~30 km/h) we assume a vehicle and pause play. */
+const MAX_SPEED_MS = 8.3;
+
+const trainerLevel = () => levelOf(S.save.xp);
+const rangeM = () => INTERACT_M + (WORLD.walk === 'gps' && WORLD.pos ? Math.min(WORLD.pos.acc, 30) : 0);
+const distTo = (p: LatLng) => (WORLD.pos ? distanceM(WORLD.pos.lat, WORLD.pos.lng, p.lat, p.lng) : Infinity);
+
+function stopGps() {
+  if (WORLD.watchId != null) navigator.geolocation?.clearWatch(WORLD.watchId);
+  WORLD.watchId = null;
+}
+
+function skyMap() {
+  S.tour = null;
+  if (!WORLD.walk) return skyIntro();
+  const s = S.save;
+  const root = show(
+    `<div class="skymap">
+      <div class="map" id="skymap"></div>
+      <div class="sm-top">
+        <button class="pill" id="me"><span>${s.avatar}</span> Lv.${trainerLevel()}<span class="xpbar"><i style="width:${xpProgress()}%"></i></span></button>
+        <div class="grow"></div>
+        <span class="pill">🪙 <b id="coins">${s.coins}</b></span>
+        <span class="pill">🪝 <b id="hooks">${s.items.hook + s.items.silver + s.items.gold}</b></span>
+      </div>
+      <div class="sm-status"><span class="pill small" id="loc">${WORLD.walk === 'gps' ? '📍 Finding you…' : '🕹️ Virtual explore'}</span></div>
+      <div class="sm-fast hidden" id="fast">🚗 You're moving too fast. Kites hide while you travel. Never play while driving or riding.</div>
+      <div class="sm-nearby" id="nearby"></div>
+      <button class="round sm-recenter hidden" id="recenter" aria-label="Recenter">🎯</button>
+      ${WORLD.walk === 'virtual' ? `<div class="dpad">${(['up', 'left', 'right', 'down'] as const).map((d) => `<button data-dir="${d}" aria-label="${d}">${{ up: '▲', left: '◀', right: '▶', down: '▼' }[d]}</button>`).join('')}</div>` : ''}
+      <div class="sm-bottom">
+        <button class="sm-btn" id="bag"><span>🎒</span>Bag</button>
+        <button class="sm-menu" id="menu" aria-label="Menu"><span>🪁</span></button>
+        <button class="sm-btn" id="dex"><span>📖</span>Kites</button>
+      </div>
+    </div>`,
+    { raw: true },
+  );
+  $('#bag', root).addEventListener('click', () => (sfx.click(), bagScreen()));
+  $('#dex', root).addEventListener('click', () => (sfx.click(), dexScreen('mine')));
+  $('#menu', root).addEventListener('click', () => (sfx.click(), menuSheet()));
+  $('#me', root).addEventListener('click', () => (sfx.click(), profile()));
+
+  const start: LatLng = WORLD.pos ?? { lat: S.city.lat, lng: S.city.lng };
+  if (!WORLD.pos && WORLD.walk === 'virtual') WORLD.pos = { ...start, acc: 0 };
+
+  let alive = true;
+  S.cleanup.push(() => {
+    alive = false;
+    WORLD.view?.destroy();
+    WORLD.view = null;
+    stopGps();
+  });
+
+  import('./world/skymapview')
+    .then(({ SkyMapView }) => {
+      if (!alive) return;
+      const v = new SkyMapView($('#skymap', root), start, S.save.avatar, rangeM(), (id) => speciesImg(id, 64));
+      WORLD.view = v;
+      v.onWildClick = (w) => tapWild(w);
+      v.onPlaceClick = (p) => (p.kind === 'stop' ? stopSheet(p) : arenaSheet(p));
+      v.onFollowChange = (f) => $('#recenter', root).classList.toggle('hidden', f);
+      $('#recenter', root).addEventListener('click', () => v.setFollow(true));
+      if (WORLD.pos) v.setPlayer(WORLD.pos);
+      refreshWorld();
+    })
+    .catch((e) => {
+      console.warn(e);
+      $('#skymap', root).innerHTML = '<p class="muted center" style="padding:40px 20px">The map could not load. Check your internet connection.</p>';
+    });
+
+  if (WORLD.walk === 'gps') startGps();
+  else setupDpad(root);
+
+  const timer = window.setInterval(() => alive && refreshWorld(), 4000);
+  S.cleanup.push(() => clearInterval(timer));
+  refreshWorld();
+}
+
+function xpProgress() {
+  const lv = trainerLevel();
+  const cur = 120 * (lv - 1) ** 2;
+  const next = 120 * lv ** 2;
+  return Math.round(((S.save.xp - cur) / (next - cur)) * 100);
+}
+
+function skyIntro() {
+  show(`
+    <div class="stack center" style="padding-top:5vh">
+      <div class="big-icon">🗺️</div>
+      <h2>Explore the Sky Map</h2>
+      <p class="muted">Wild kites appear around you in the real world. Walk to them, then flick a hook with your fingertip to catch them. Collect hooks at <b>🎐 Kite Stops</b> and battle champions at <b>🏟️ Sky Arenas</b> in real parks and landmarks.</p>
+      <div class="safety" style="text-align:left"><span>⚠️</span><span>Be aware of your surroundings. Don't walk into roads, trespass, or play while driving or cycling. Stop walking before you look at the screen.</span></div>
+      <button class="btn blue block" id="gps">📍 Use My Location</button>
+      <button class="btn ghost block" id="virt">🕹️ Explore Virtually (no walking)</button>
+      <p class="muted small">Your location stays on this device and is never shown to other players.</p>
+    </div>`);
+  $('#gps').addEventListener('click', () => {
+    WORLD.walk = 'gps';
+    skyMap();
+  });
+  $('#virt').addEventListener('click', () => {
+    WORLD.walk = 'virtual';
+    WORLD.pos = null;
+    skyMap();
+  });
+}
+
+function startGps() {
+  if (!navigator.geolocation) {
+    toast('Location is not available here: switching to virtual explore', 3000);
+    WORLD.walk = 'virtual';
+    return skyMap();
+  }
+  stopGps();
+  WORLD.watchId = navigator.geolocation.watchPosition(
+    (pos) => onFix(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, pos.coords.speed),
+    (err) => {
+      if (err.code === err.PERMISSION_DENIED) {
+        toast('Location denied: switching to virtual explore', 3000);
+        stopGps();
+        WORLD.walk = 'virtual';
+        skyMap();
+      } else {
+        const el = document.getElementById('loc');
+        if (el) el.textContent = '📡 Waiting for GPS…';
+      }
+    },
+    { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 },
+  );
+}
+
+function onFix(lat: number, lng: number, acc: number, speed: number | null) {
+  const now = Date.now();
+  const prev = WORLD.lastFix;
+  let fast = speed != null && speed > MAX_SPEED_MS;
+  if (prev) {
+    const d = distanceM(prev.lat, prev.lng, lat, lng);
+    const dt = (now - prev.t) / 1000;
+    // Ignore movement that fits inside the GPS error so jitter while standing
+    // still doesn't look like driving or count as walking.
+    const moved = Math.max(0, d - Math.max(acc, prev.acc));
+    if (dt >= 1 && moved / dt > MAX_SPEED_MS) fast = true;
+    if (!fast && acc <= 35 && moved >= 4 && d < 120) addWalk(moved);
+  }
+  WORLD.lastFix = { lat, lng, t: now, acc };
+  WORLD.tooFast = fast;
+  setPos({ lat, lng, acc });
+}
+
+function addWalk(d: number) {
+  const s = S.save;
+  s.walkedM += d;
+  const km = Math.floor(s.walkedM / 1000);
+  if (km > s.walkRewardKm) {
+    s.walkRewardKm = km;
+    s.items.hook += 10;
+    s.coins += 100;
+    toast(`🚶 ${km} km walked! +10 hooks, +100 coins`, 3000);
+  }
+  persist();
+}
+
+function setPos(p: LatLng & { acc: number }) {
+  WORLD.pos = p;
+  WORLD.view?.setPlayer(p);
+  const loc = document.getElementById('loc');
+  if (loc) loc.textContent = WORLD.walk === 'gps' ? `📍 GPS ±${Math.round(p.acc)} m` : '🕹️ Virtual explore';
+  document.getElementById('fast')?.classList.toggle('hidden', !WORLD.tooFast);
+  refreshWorld();
+}
+
+function setupDpad(root: HTMLElement) {
+  const speed = 3; // metres per tick: 12 m/s, a quick virtual jog
+  let dir: string | null = null;
+  const tick = window.setInterval(() => {
+    if (!dir || !WORLD.pos) return;
+    const dLat = (dir === 'up' ? speed : dir === 'down' ? -speed : 0) / 111320;
+    const dLng = (dir === 'right' ? speed : dir === 'left' ? -speed : 0) / (111320 * Math.cos((WORLD.pos.lat * Math.PI) / 180));
+    setPos({ lat: WORLD.pos.lat + dLat, lng: WORLD.pos.lng + dLng, acc: 0 });
+  }, 1000 / 4);
+  S.cleanup.push(() => clearInterval(tick));
+  $$('[data-dir]', root).forEach((b) => {
+    const on = (e: Event) => {
+      e.preventDefault();
+      dir = b.dataset.dir!;
+      WORLD.view?.setFollow(true);
+    };
+    const off = () => (dir = null);
+    b.addEventListener('pointerdown', on);
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => b.addEventListener(ev, off));
+  });
+  const keys: Record<string, string> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+  const kd = (e: KeyboardEvent) => keys[e.key] && ((dir = keys[e.key]), e.preventDefault());
+  const ku = (e: KeyboardEvent) => keys[e.key] && (dir = null);
+  window.addEventListener('keydown', kd);
+  window.addEventListener('keyup', ku);
+  S.cleanup.push(() => {
+    window.removeEventListener('keydown', kd);
+    window.removeEventListener('keyup', ku);
+  });
+}
+
+function currentWild(): WildKite[] {
+  if (!WORLD.pos || WORLD.tooFast) return [];
+  const done = new Set(S.save.doneWild);
+  return wildKitesNear(WORLD.pos, Date.now(), trainerLevel(), 300).filter((w) => !done.has(w.id));
+}
+
+function currentPlaces(): Place[] {
+  if (!WORLD.pos) return [];
+  const p = WORLD.pos;
+  if (!WORLD.placesCenter || distanceM(p.lat, p.lng, WORLD.placesCenter.lat, WORLD.placesCenter.lng) > 450) void loadPlaces(p);
+  return WORLD.places.length ? WORLD.places : virtualPlacesNear(p);
+}
+
+async function loadPlaces(p: LatLng) {
+  if (WORLD.placesLoading) return;
+  WORLD.placesLoading = true;
+  WORLD.placesCenter = { lat: p.lat, lng: p.lng };
+  const key = `gy.places.${p.lat.toFixed(3)},${p.lng.toFixed(3)}`;
+  try {
+    let places: Place[] | null = null;
+    try {
+      const c = localStorage.getItem(key);
+      if (c) {
+        const { at, list } = JSON.parse(c);
+        if (Date.now() - at < 7 * 864e5) places = list;
+      }
+    } catch {
+      /* ignore */
+    }
+    if (!places) {
+      const res = await fetch('https://overpass-api.de/api/interpreter', {
+        method: 'POST',
+        body: 'data=' + encodeURIComponent(overpassPlacesQuery(p)),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      });
+      if (!res.ok) throw new Error('Overpass ' + res.status);
+      places = parsePlaces(await res.json(), p);
+      try {
+        localStorage.setItem(key, JSON.stringify({ at: Date.now(), list: places }));
+      } catch {
+        /* ignore */
+      }
+    }
+    // Top up quiet areas with virtual stops / arenas so there's always something to do.
+    const virt = virtualPlacesNear(p);
+    if (places.filter((x) => x.kind === 'stop').length < 3) places = [...places, ...virt.filter((x) => x.kind === 'stop')];
+    if (!places.some((x) => x.kind === 'arena')) places = [...places, ...virt.filter((x) => x.kind === 'arena')];
+    WORLD.places = places;
+  } catch (e) {
+    console.warn('places', e);
+    WORLD.places = virtualPlacesNear(p);
+  } finally {
+    WORLD.placesLoading = false;
+    refreshWorld();
+  }
+}
+
+function placeState(p: Place): string {
+  const until = (p.kind === 'stop' ? S.save.stopCooldown : S.save.arenaCooldown)[p.id] ?? 0;
+  const cool = until > Date.now() ? 'cool' : 'ready';
+  return `${cool} ${distTo(p) <= rangeM() ? 'near' : 'far'}`;
+}
+
+function refreshWorld() {
+  const wild = currentWild();
+  WORLD.wild = wild;
+  const places = currentPlaces();
+  WORLD.view?.setWild(wild);
+  WORLD.view?.setPlaces(places, placeState);
+  const el = document.getElementById('nearby');
+  if (!el) return;
+  const near = wild
+    .map((w) => ({ w, d: distTo(w) }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, 6);
+  el.innerHTML = near.length
+    ? `<div class="small muted" style="margin-bottom:4px">Nearby</div>` +
+      near
+        .map(({ w, d }) => {
+          const seen = S.save.dexSeen.includes(w.species.id);
+          return `<button class="nb ${d <= rangeM() ? 'in' : ''}" data-nb="${w.id}" title="${seen ? esc(w.species.name) : 'Unknown kite'}"><img src="${speciesImg(w.species.id, 48)}" class="${seen ? '' : 'sil'}" alt="" /><span>${Math.round(d)}m</span></button>`;
+        })
+        .join('')
+    : WORLD.tooFast
+      ? ''
+      : '<div class="small muted">No kites nearby. Walk around!</div>';
+  $$('[data-nb]', el).forEach((b) =>
+    b.addEventListener('click', () => {
+      const w = wild.find((x) => x.id === b.dataset.nb);
+      if (w) tapWild(w);
+    }),
+  );
+}
+
+function tapWild(w: WildKite) {
+  if (WORLD.tooFast) return toast("You're moving too fast");
+  const d = distTo(w);
+  if (d > rangeM()) {
+    toast(`Too far away (${Math.round(d)} m). Get within ${Math.round(rangeM())} m.`);
+    WORLD.view?.setFollow(true);
+    return;
+  }
+  sfx.click();
+  void encounter(w);
+}
+
+// ---------------------------------------------------------------- catch encounter
+
+function hookCount(h: HookType) {
+  return S.save.items[h];
+}
+
+async function encounter(w: WildKite) {
+  if (!S.save.dexSeen.includes(w.species.id)) {
+    S.save.dexSeen.push(w.species.id);
+    persist();
+  }
+  if (S.mode === 'ar' && !(S.video && S.stream?.active)) {
+    try {
+      S.stream = await openCamera('environment');
+      S.video = await attachVideo(S.stream);
+    } catch {
+      toast('Camera unavailable: catching in 2D', 2500);
+      S.mode = '2d';
+    }
+  }
+  const sp = w.species;
+  const root = show(
+    `<div class="game">
+      <canvas class="main"></canvas>
+      <div class="hud">
+        <div class="top">
+          <button class="round" id="run" aria-label="Run away">🏃</button>
+          <div class="grow center">
+            <div class="pill" style="display:inline-flex"><b>${esc(sp.name)}</b>&nbsp;Lv.${w.level}</div>
+            <div class="small" style="margin-top:4px"><span class="rar" style="background:${RARITY_COLOR[sp.rarity]}">${sp.rarity}</span> ⚡ ${skyPower(sp, w.level)} SP</div>
+          </div>
+          <span class="pill small">${S.mode === 'ar' && S.video ? '📷 AR' : '🌤️ 2D'}</span>
+        </div>
+        <div class="enc-msg hidden" id="msg"></div>
+        <div class="enc-hooks" id="hooks">
+          ${(Object.keys(HOOKS) as HookType[]).map((h) => `<button class="power" data-hook="${h}"><b>${HOOKS[h].icon}</b>${HOOKS[h].name.split(' ')[0]} <span>x${hookCount(h)}</span></button>`).join('')}
+        </div>
+        <div class="hint" style="bottom:calc(110px + var(--safe-bot))" id="hint">👆 Flick the hook up at the kite. Throw inside the coloured ring for a bonus. Spin the hook in a circle first for a curve!</div>
+      </div>
+    </div>`,
+    { raw: true, keepCamera: true },
+  );
+  if (S.mode === '2d') stopCamera();
+  keepVideoAlive(root);
+  const handInfo = await ensureHand();
+  if (handInfo.video && handInfo.mirror) {
+    handInfo.video.className = 'hand-cam';
+    $('.hud', root).appendChild(handInfo.video);
+    void handInfo.video.play();
+  }
+  const canvas = $('canvas.main', root) as HTMLCanvasElement;
+  if (!app.contains(canvas)) return;
+  if (hookCount(WORLD.hook) <= 0) WORLD.hook = (Object.keys(HOOKS) as HookType[]).find((h) => hookCount(h) > 0) ?? 'hook';
+  const hour = new Date().getHours();
+  const enc = new Encounter(canvas, {
+    wild: w,
+    mode: S.mode === 'ar' && S.video ? 'ar' : '2d',
+    video: S.mode === 'ar' ? S.video : null,
+    settings: S.save.settings,
+    hand: handInfo.hand,
+    handVideo: handInfo.video,
+    handMirror: handInfo.mirror,
+    seed: (Date.now() ^ 0x5bd1e995) >>> 0,
+    theme: hour >= 18 || hour < 6 ? 'festival' : 'city',
+    takeHook: () => {
+      let h = WORLD.hook;
+      if (hookCount(h) <= 0) h = (Object.keys(HOOKS) as HookType[]).find((x) => hookCount(x) > 0) ?? h;
+      if (hookCount(h) <= 0) return null;
+      S.save.items[h]--;
+      persist();
+      renderHooks();
+      return h;
+    },
+  });
+  (window as unknown as { __enc: Encounter }).__enc = enc;
+  S.cleanup.push(() => enc.destroy());
+  const renderHooks = () => {
+    $$('[data-hook]', root).forEach((b) => {
+      const h = b.dataset.hook as HookType;
+      b.querySelector('span')!.textContent = `x${hookCount(h)}`;
+      b.classList.toggle('active', h === WORLD.hook);
+      (b as HTMLButtonElement).disabled = hookCount(h) <= 0;
+    });
+  };
+  renderHooks();
+  enc.setHook(WORLD.hook);
+  $$('[data-hook]', root).forEach((b) =>
+    b.addEventListener('click', () => {
+      WORLD.hook = b.dataset.hook as HookType;
+      enc.setHook(WORLD.hook);
+      renderHooks();
+      sfx.click();
+    }),
+  );
+  const hint = $('#hint', root);
+  const ht = window.setTimeout(() => (hint.style.opacity = '0'), 6000);
+  S.cleanup.push(() => clearTimeout(ht));
+  const msg = $('#msg', root);
+  enc.onHud = (h) => {
+    msg.classList.toggle('hidden', !h.message);
+    if (h.message && msg.textContent !== h.message) msg.textContent = h.message;
+  };
+  $('#run', root).addEventListener('click', () => enc.run());
+  enc.onEnd = (r) => {
+    markWildDone(w.id);
+    if (r.caught) return caughtScreen(w, r.throws);
+    if (r.throws > 0 && hookCount('hook') + hookCount('silver') + hookCount('gold') === 0) toast('Out of hooks: visit a Kite Stop 🎐', 3000);
+    home();
+  };
+  enc.start();
+}
+
+function markWildDone(id: string) {
+  const d = S.save.doneWild;
+  if (!d.includes(id)) d.push(id);
+  if (d.length > 400) d.splice(0, d.length - 400);
+  persist();
+}
+
+function nearestPlaceName(): string {
+  if (!WORLD.pos) return S.city.name;
+  const osm = WORLD.places.filter((p) => p.osm).sort((a, b) => distTo(a) - distTo(b))[0];
+  if (osm && distTo(osm) < 400) return osm.name;
+  return nearestCity(WORLD.pos.lat, WORLD.pos.lng).name;
+}
+
+function caughtScreen(w: WildKite, throws: number) {
+  const s = S.save;
+  const sp = w.species;
+  const isNew = !s.dexCaught.includes(sp.id);
+  const kite: CaughtKite = { uid: Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), species: sp.id, level: w.level, caughtAt: new Date().toISOString(), place: nearestPlaceName() };
+  s.collection.push(kite);
+  if (isNew) s.dexCaught.push(sp.id);
+  const rarityBonus = { common: 0, uncommon: 20, rare: 60, epic: 150, legendary: 400 }[sp.rarity];
+  const xp = 100 + (isNew ? 500 : 0) + (throws === 1 ? 50 : 0);
+  const coins = 15 + rarityBonus;
+  s.xp += xp;
+  s.coins += coins;
+  if (!s.badges.includes('first-flight')) s.badges.push('first-flight');
+  if (s.collection.length >= 10 && !s.badges.includes('collector')) s.badges.push('collector');
+  persist();
+  show(`
+    <div class="stack center" style="padding-top:4vh">
+      <div class="victory">Gotcha!</div>
+      <img src="${speciesImg(sp.id, 200)}" alt="" style="width:170px;height:238px;object-fit:contain;margin:0 auto;filter:drop-shadow(0 10px 30px ${sp.tail}88)" />
+      <h2>${esc(sp.name)}</h2>
+      <div><span class="rar" style="background:${RARITY_COLOR[sp.rarity]}">${sp.rarity}</span> &nbsp;Lv.${w.level} · ⚡ ${skyPower(sp, w.level)} SP</div>
+      ${isNew ? '<div class="card">📖 New Kite Dex entry! +500 XP</div>' : ''}
+      ${throws === 1 ? '<div class="small muted">First-throw bonus +50 XP</div>' : ''}
+      <div class="rewards"><div><b>⭐</b>+${xp} XP</div><div><b>🪙</b>+${coins}</div><div><b>📍</b>${esc(kite.place)}</div></div>
+      <p class="muted small">${esc(sp.blurb)}</p>
+      <button class="btn block" id="map">Back to Sky Map</button>
+      <div class="row"><button class="btn ghost grow" id="view">View Kite</button><button class="btn purple grow" id="share">Share</button></div>
+    </div>`);
+  $('#map').addEventListener('click', home);
+  $('#view').addEventListener('click', () => kiteDetail(kite));
+  $('#share').addEventListener('click', () => {
+    S.save.selectedKite = 'c:' + kite.uid;
+    void share(skyPower(sp, w.level), `I caught a ${sp.name}!`);
+  });
+}
+
+// ---------------------------------------------------------------- stops & arenas
+
+function sheet(html: string): HTMLElement {
+  const ov = document.createElement('div');
+  ov.className = 'overlay sheet';
+  ov.innerHTML = `<div class="card stack center">${html}</div>`;
+  app.appendChild(ov);
+  const close = () => ov.remove();
+  S.cleanup.push(close);
+  ov.addEventListener('click', (e) => e.target === ov && close());
+  ov.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+  return ov;
+}
+
+function fmtWait(ms: number) {
+  const m = Math.ceil(ms / 60000);
+  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`;
+}
+
+function stopSheet(p: Place) {
+  const d = distTo(p);
+  const until = S.save.stopCooldown[p.id] ?? 0;
+  const wait = until - Date.now();
+  const near = d <= rangeM();
+  const ov = sheet(`
+    <div class="stop-orb ${wait > 0 ? 'cool' : ''}">🎐</div>
+    <h2>${esc(p.name)}</h2>
+    <div class="muted small">${p.osm ? 'Kite Stop · OpenStreetMap landmark' : 'Kite Stop · virtual'} · ${Math.round(d)} m</div>
+    <div id="loot"></div>
+    <button class="btn block" id="spin" ${!near || wait > 0 || WORLD.tooFast ? 'disabled' : ''}>${wait > 0 ? `Refills in ${fmtWait(wait)}` : near ? '🌀 Spin for supplies' : `Get within ${Math.round(rangeM())} m`}</button>
+    <button class="btn ghost block" data-close>Close</button>`);
+  ov.querySelector('#spin')!.addEventListener('click', (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    const r = Math.random;
+    const hooks = 3 + Math.floor(r() * 3);
+    const silver = r() < 0.3 ? 1 + Math.floor(r() * 2) : 0;
+    const gold = trainerLevel() >= 3 && r() < 0.08 ? 1 : 0;
+    const coins = 10 + Math.floor(r() * 21);
+    const s = S.save;
+    s.items.hook += hooks;
+    s.items.silver += silver;
+    s.items.gold += gold;
+    s.coins += coins;
+    s.xp += 50;
+    s.stopCooldown[p.id] = Date.now() + STOP_COOLDOWN_MS;
+    // Forget long-expired cooldowns.
+    for (const [k, v] of Object.entries(s.stopCooldown)) if (v < Date.now() - 864e5) delete s.stopCooldown[k];
+    persist();
+    sfx.star();
+    buzz([20, 30, 20], s.settings.vibration);
+    ov.querySelector('.stop-orb')!.classList.add('spin');
+    ov.querySelector('#loot')!.innerHTML = `<div class="rewards" style="margin-top:8px"><div><b>🪝</b>+${hooks}</div>${silver ? `<div><b>⚪</b>+${silver}</div>` : ''}${gold ? `<div><b>🟡</b>+${gold}</div>` : ''}<div><b>🪙</b>+${coins}</div><div><b>⭐</b>+50</div></div>`;
+    btn.textContent = `Refills in ${fmtWait(STOP_COOLDOWN_MS)}`;
+    updateTopbar();
+    refreshWorld();
+  });
+}
+
+function updateTopbar() {
+  const c = document.getElementById('coins');
+  if (c) c.textContent = String(S.save.coins);
+  const h = document.getElementById('hooks');
+  if (h) h.textContent = String(S.save.items.hook + S.save.items.silver + S.save.items.gold);
+}
+
+const CHAMPIONS = ['Raju Manja', 'Sky Rani', 'Captain Dor', 'Pench Master', 'Udaan Queen', 'Kaipo King', 'Firki Fox', 'Lapet Legend'];
+
+function arenaChampion(p: Place): { bot: BotDef; kite: KiteDef; level: number; speciesId: string } {
+  let h = 0;
+  for (const ch of p.id) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0;
+  const strong = SPECIES.filter((x) => x.rarity !== 'common');
+  const sp = strong[h % strong.length];
+  const level = Math.max(3, Math.min(35, trainerLevel() * 2 + (h % 7)));
+  const name = CHAMPIONS[(h >>> 3) % CHAMPIONS.length];
+  const kite: KiteDef = { id: 's:' + sp.id, name: sp.name, colors: sp.colors, tail: sp.tail, price: 0, ...kiteStats(sp, level) };
+  return { bot: { name, avatar: '🧑‍✈️', kite: 'rainbow', skill: Math.min(0.85, 0.35 + level / 70) }, kite, level, speciesId: sp.id };
+}
+
+function arenaSheet(p: Place) {
+  const d = distTo(p);
+  const near = d <= rangeM();
+  const until = S.save.arenaCooldown[p.id] ?? 0;
+  const wait = until - Date.now();
+  const ch = arenaChampion(p);
+  const mine = kiteDefFor(S.save.selectedKite);
+  const myPower = S.save.selectedKite.startsWith('c:') ? skyPower(speciesById(S.save.collection.find((c) => 'c:' + c.uid === S.save.selectedKite)?.species ?? 'patang'), S.save.collection.find((c) => 'c:' + c.uid === S.save.selectedKite)?.level ?? 1) : Math.round((mine.agility + mine.lift + mine.stability + mine.stringControl) * 62);
+  const ov = sheet(`
+    <div style="font-size:52px">🏟️</div>
+    <h2>${esc(p.name)}</h2>
+    <div class="muted small">Sky Arena · ${p.osm ? 'real park' : 'virtual'} · ${Math.round(d)} m</div>
+    <div class="row" style="justify-content:center;gap:16px;margin:6px 0">
+      <div><img src="${kiteImg(S.save.selectedKite, 70)}" style="width:60px;height:84px;object-fit:contain" alt="" /><div class="small"><b>You</b><br/>⚡ ${myPower}</div></div>
+      <div style="font-size:30px;font-weight:900;font-style:italic;color:var(--gold)">VS</div>
+      <div><img src="${speciesImg(ch.speciesId, 70)}" style="width:60px;height:84px;object-fit:contain" alt="" /><div class="small"><b>${esc(ch.bot.name)}</b><br/>⚡ ${skyPower(speciesById(ch.speciesId), ch.level)}</div></div>
+    </div>
+    <div class="small muted">Beat the champion's ${esc(ch.kite.name)} (Lv.${ch.level}) in a string duel. Win: +200 🪙, +3 🟡 Golden Hooks, +400 XP.</div>
+    <button class="btn block" id="fight" ${!near || wait > 0 || WORLD.tooFast ? 'disabled' : ''}>${wait > 0 ? `Arena rests ${fmtWait(wait)}` : near ? '⚔️ Battle' : `Get within ${Math.round(rangeM())} m`}</button>
+    <button class="btn ghost block" id="pick">Change battle kite</button>
+    <button class="btn ghost block" data-close>Close</button>`);
+  ov.querySelector('#pick')!.addEventListener('click', () => dexScreen('mine'));
+  ov.querySelector('#fight')!.addEventListener('click', () => {
+    const L: LevelDef = {
+      id: 0,
+      title: p.name,
+      subtitle: 'Sky Arena',
+      theme: 'battle',
+      kind: 'duel',
+      goalCoins: 0,
+      duration: 90,
+      wind: { base: 0.12, gust: 0.22, turbulence: 0.3 },
+      bots: [ch.bot],
+      powerUps: true,
+      reward: 0,
+      hint: 'Cross strings, then pull fast or hit CUT. Shield blocks cuts.',
+    };
+    const go = () => play(L, { bot: ch.bot, botKite: ch.kite, arena: p });
+    if (S.mode === 'ar' && !(S.video && S.stream?.active)) permissionScreen(go);
+    else go();
+  });
+}
+
+function arenaResult(p: Place, r: GameResult, bot: BotDef) {
+  const s = S.save;
+  s.games++;
+  if (r.won) {
+    s.wins++;
+    s.arenaWins++;
+    s.coins += 200 + r.coins;
+    s.items.gold += 3;
+    s.xp += 400;
+    s.arenaCooldown[p.id] = Date.now() + ARENA_COOLDOWN_MS;
+    if (r.reason === 'cut' && !s.badges.includes('first-cut')) s.badges.push('first-cut');
+    if (s.arenaWins >= 5 && !s.badges.includes('champion')) s.badges.push('champion');
+  } else {
+    s.coins += r.coins;
+    s.xp += 50;
+    s.arenaCooldown[p.id] = Date.now() + ARENA_LOSS_COOLDOWN_MS;
+  }
+  s.totalScore += r.score;
+  s.bestScore = Math.max(s.bestScore, r.score);
+  s.history.unshift({ date: new Date().toISOString(), level: 0, score: r.score, won: r.won, mode: S.mode });
+  s.history = s.history.slice(0, 30);
+  persist();
+  show(`
+    <div class="stack center" style="padding-top:4vh">
+      <div class="trophy">${r.won ? '🏆' : '🪁'}</div>
+      <div class="victory">${r.won ? 'Arena Won!' : 'Defeated'}</div>
+      <div class="muted">${esc(p.name)} · vs ${esc(bot.name)}</div>
+      <div class="card"><div class="muted small">Score</div><div style="font-size:42px;font-weight:900">${r.score}</div></div>
+      ${r.won ? `<div class="rewards"><div><b>🪙</b>+${200 + r.coins}</div><div><b>🟡</b>+3</div><div><b>⭐</b>+400</div></div>` : '<p class="muted small">Power up your kite or catch a stronger one, then come back in 5 minutes.</p>'}
+      <button class="btn block" id="map">Back to Sky Map</button>
+    </div>`);
+  $('#map').addEventListener('click', home);
+}
+
+// ---------------------------------------------------------------- collection, dex & bag
+
+function dexScreen(tab: 'mine' | 'dex') {
+  const s = S.save;
+  show(`${header('Kites')}
+    <div class="tabs" style="margin-bottom:12px"><button data-t="mine" class="${tab === 'mine' ? 'on' : ''}">My Kites (${s.collection.length})</button><button data-t="dex" class="${tab === 'dex' ? 'on' : ''}">Kite Dex ${s.dexCaught.length}/${SPECIES.length}</button></div>
+    <div id="body"></div>`);
+  onBack();
+  $$('[data-t]').forEach((b) => b.addEventListener('click', () => dexScreen(b.dataset.t as 'mine' | 'dex')));
+  const body = $('#body');
+  if (tab === 'mine') {
+    const list = [...s.collection].sort((a, b) => skyPower(speciesById(b.species), b.level) - skyPower(speciesById(a.species), a.level));
+    body.innerHTML = list.length
+      ? `<div class="kgrid">${list
+          .map((c) => {
+            const sp = speciesById(c.species);
+            const sel = s.selectedKite === 'c:' + c.uid;
+            return `<button class="kcell ${sel ? 'sel' : ''}" data-uid="${c.uid}"><span class="pw">⚡${skyPower(sp, c.level)}</span><img src="${speciesImg(sp.id, 80)}" alt="" /><b>${esc(sp.name)}</b><span class="small muted">Lv.${c.level}${sel ? ' · ⚔️' : ''}</span></button>`;
+          })
+          .join('')}</div>`
+      : '<div class="card center stack"><p>No kites yet!</p><p class="muted small">Go to the Sky Map, walk up to a wild kite and flick a hook at it.</p></div>';
+    $$('[data-uid]', body).forEach((b) => b.addEventListener('click', () => kiteDetail(s.collection.find((c) => c.uid === b.dataset.uid)!)));
+  } else {
+    body.innerHTML = `<div class="kgrid">${SPECIES.map((sp, i) => {
+      const caught = s.dexCaught.includes(sp.id);
+      const seen = caught || s.dexSeen.includes(sp.id);
+      return `<div class="kcell ${caught ? '' : 'off'}"><span class="pw">#${String(i + 1).padStart(3, '0')}</span><img src="${speciesImg(sp.id, 80)}" class="${seen ? '' : 'sil'}" alt="" /><b>${seen ? esc(sp.name) : '???'}</b><span class="rar" style="background:${RARITY_COLOR[sp.rarity]}">${sp.rarity}</span></div>`;
+    }).join('')}</div>`;
+  }
+}
+
+function kiteDetail(c: CaughtKite) {
+  const s = S.save;
+  const sp = speciesById(c.species);
+  const st = kiteStats(sp, c.level);
+  const cost = powerUpCost(c.level);
+  const sel = s.selectedKite === 'c:' + c.uid;
+  const bar = (label: string, v: number) => `<div class="stat"><span>${label}</span><div class="meter gold"><i style="width:${Math.round(v * 100)}%"></i></div></div>`;
+  show(`${header(esc(sp.name))}
+    <div class="stack center">
+      <img src="${speciesImg(sp.id, 180)}" alt="" style="width:150px;height:210px;object-fit:contain;margin:0 auto" />
+      <div><span class="rar" style="background:${RARITY_COLOR[sp.rarity]}">${sp.rarity}</span> &nbsp;<b>Lv.${c.level}</b> · ⚡ <b>${skyPower(sp, c.level)}</b> SP</div>
+      <div class="card stack" style="text-align:left">${bar('Agility', st.agility)}${bar('Lift', st.lift)}${bar('Stability', st.stability)}${bar('String', st.stringControl)}</div>
+      <p class="muted small">${esc(sp.blurb)}<br/>Caught at ${esc(c.place)} on ${new Date(c.caughtAt).toLocaleDateString()}.</p>
+      <button class="btn block" id="up" ${c.level >= MAX_LEVEL || s.coins < cost ? 'disabled' : ''}>${c.level >= MAX_LEVEL ? 'Max level' : `⬆ Power Up · 🪙 ${cost}`}</button>
+      <button class="btn blue block" id="sel" ${sel ? 'disabled' : ''}>${sel ? '⚔️ Battle kite' : 'Set as battle kite'}</button>
+      <button class="btn ghost block" id="rel" ${sel ? 'disabled' : ''}>Release (+🪙 ${10 + c.level * 2})</button>
+    </div>`);
+  onBack(() => dexScreen('mine'));
+  $('#up').addEventListener('click', () => {
+    if (s.coins < cost || c.level >= MAX_LEVEL) return;
+    s.coins -= cost;
+    c.level++;
+    persist();
+    sfx.power();
+    kiteImgCache.clear();
+    kiteDetail(c);
+  });
+  $('#sel').addEventListener('click', () => {
+    s.selectedKite = 'c:' + c.uid;
+    persist();
+    toast(`${sp.name} is your battle kite`);
+    kiteDetail(c);
+  });
+  $('#rel').addEventListener('click', () => {
+    if (!confirm(`Release ${sp.name} (Lv.${c.level})?`)) return;
+    s.collection = s.collection.filter((x) => x.uid !== c.uid);
+    s.coins += 10 + c.level * 2;
+    persist();
+    dexScreen('mine');
+  });
+}
+
+function bagScreen() {
+  const s = S.save;
+  const offers: { item: HookType; qty: number; price: number }[] = [
+    { item: 'hook', qty: 10, price: 100 },
+    { item: 'silver', qty: 5, price: 150 },
+    { item: 'gold', qty: 3, price: 250 },
+  ];
+  show(`${header('Bag')}
+    <div class="row" style="margin-bottom:12px"><span class="pill">🪙 ${s.coins}</span><span class="pill">💎 ${s.gems}</span><span class="pill">🚶 ${(s.walkedM / 1000).toFixed(2)} km</span></div>
+    <div class="stack">
+      ${(Object.keys(HOOKS) as HookType[]).map((h) => `<div class="card row"><span style="font-size:30px">${HOOKS[h].icon}</span><div class="grow"><b>${HOOKS[h].name}</b><div class="muted small">${HOOKS[h].mult}× catch power</div></div><b style="font-size:22px">x${s.items[h]}</b></div>`).join('')}
+    </div>
+    <h3 style="margin:18px 0 10px">Shop</h3>
+    <div class="stack">
+      ${offers.map((o, i) => `<div class="card row"><span style="font-size:26px">${HOOKS[o.item].icon}</span><div class="grow"><b>${o.qty} × ${HOOKS[o.item].name}</b></div><button class="btn sm" data-buy="${i}" ${s.coins < o.price ? 'disabled' : ''}>🪙 ${o.price}</button></div>`).join('')}
+    </div>
+    <p class="muted small center" style="margin-top:14px">Tip: spin 🎐 Kite Stops for free hooks, and walk 1 km for a bonus.</p>`);
+  onBack();
+  $$('[data-buy]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const o = offers[Number(b.dataset.buy)];
+      if (s.coins < o.price) return;
+      s.coins -= o.price;
+      s.items[o.item] += o.qty;
+      persist();
+      sfx.coin();
+      bagScreen();
+    }),
+  );
+}
+
+function menuSheet() {
+  const ov = sheet(`
+    <h2>Menu</h2>
+    <div class="mode-switch" style="width:100%">
+      <button data-mode="ar" class="${S.mode === 'ar' ? 'on' : ''}">📷 AR Camera</button>
+      <button data-mode="2d" class="${S.mode === '2d' ? 'on' : ''}">🌤️ 2D</button>
+    </div>
+    <div class="menu-grid">
+      <button data-m="campaign"><span>🎯</span>Training Levels</button>
+      <button data-m="dex"><span>📖</span>Kite Dex</button>
+      <button data-m="shop"><span>🪁</span>Kite Shop</button>
+      <button data-m="board"><span>🏆</span>Ranks</button>
+      <button data-m="profile"><span>👤</span>Profile</button>
+      <button data-m="settings"><span>⚙️</span>Settings</button>
+      <button data-m="walk"><span>${WORLD.walk === 'gps' ? '🕹️' : '📍'}</span>${WORLD.walk === 'gps' ? 'Virtual Explore' : 'Use GPS'}</button>
+      <button data-m="free"><span>🎈</span>Free Flight</button>
+    </div>
+    <button class="btn ghost block" data-close>Close</button>`);
+  ov.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) =>
+    b.addEventListener('click', () => {
+      S.mode = b.dataset.mode as 'ar' | '2d';
+      S.save.preferredMode = S.mode;
+      persist();
+      ov.querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('on', x === b));
+      sfx.click();
+    }),
+  );
+  const acts: Record<string, () => void> = {
+    campaign,
+    dex: () => dexScreen('dex'),
+    shop: () => kiteScreen(home),
+    board: leaderboard,
+    profile,
+    settings: settingsScreen,
+    walk: () => {
+      stopGps();
+      WORLD.walk = WORLD.walk === 'gps' ? 'virtual' : 'gps';
+      WORLD.lastFix = null;
+      WORLD.tooFast = false;
+      skyMap();
+    },
+    free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Tap or flick up to jump, drag to steer.' }),
+  };
+  ov.querySelectorAll<HTMLElement>('[data-m]').forEach((b) => b.addEventListener('click', () => (sfx.click(), acts[b.dataset.m!]())));
+}
+
+/**
+ * Keep the camera <video> attached to the page while a game screen is up.
+ * Some Android WebViews pause a detached video, which froze the AR background.
+ */
+function keepVideoAlive(root: HTMLElement) {
+  if (S.mode !== 'ar' || !S.video) return;
+  S.video.className = 'bg-video';
+  root.prepend(S.video);
+  void S.video.play().catch(() => undefined);
+}
+
 // ---------------------------------------------------------------- boot
 
 if (S.save.settings.music) setMusic(true);
 // No service worker inside the Android app: the files are already bundled.
 const nativeApp = !!(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.();
+// Android hardware back button: close sheets, pause games, go back a screen.
+if (nativeApp) {
+  void CapApp.addListener('backButton', () => {
+    const overlay = app.querySelector('.overlay');
+    if (overlay) {
+      const resume = overlay.querySelector<HTMLElement>('#resume');
+      if (resume) resume.click();
+      else overlay.remove();
+      return;
+    }
+    const target = app.querySelector<HTMLElement>('[data-back], #back, #run, #pause');
+    if (target) return target.click();
+    if (app.querySelector('#skymap') || app.querySelector('.splash')) void CapApp.minimizeApp();
+    else home();
+  });
+}
 if ('serviceWorker' in navigator && import.meta.env.PROD && !nativeApp) {
   navigator.serviceWorker.register('./sw.js').catch(() => undefined);
 }

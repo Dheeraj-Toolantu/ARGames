@@ -16,6 +16,8 @@ export interface GameConfig {
   mode: 'ar' | '2d';
   kite: KiteDef;
   bot: BotDef | null;
+  /** Optional kite for the bot (e.g. an arena champion's wild species). */
+  botKite?: KiteDef;
   seed: number;
   settings: Settings;
   /** Live camera feed used as the AR background. */
@@ -177,7 +179,7 @@ export class Game {
     this.player = newKite(this.playerAnchor(), 1.15);
     this.pf = newFighter(cfg.kite.stringControl);
     if (cfg.bot) {
-      this.botDef = kiteById(cfg.bot.kite);
+      this.botDef = cfg.botKite ?? kiteById(cfg.bot.kite);
       this.bot = newKite(this.botAnchor(), 1.15);
       this.bot.x += 0.1;
       this.bf = newFighter(this.botDef.stringControl);
@@ -362,7 +364,7 @@ export class Game {
     return { x: this.cx + this.aspect * 0.78, y: this.cy - 0.06 };
   }
   private bounds() {
-    return { ground: this.cy + GROUND_Y, ceiling: this.cy + CEILING_Y, left: this.cx + 0.04, right: this.cx + this.aspect - 0.04 };
+    return { ground: this.cy + GROUND_Y, ceiling: this.cy + CEILING_Y, left: this.cx + 0.07, right: this.cx + this.aspect - 0.07 };
   }
 
   // ---------- main loop ----------
@@ -841,9 +843,11 @@ export class Game {
       ctx.fillStyle = 'rgba(0,0,0,0.45)';
       const label = this.cfg.bot!.name;
       const lw = ctx.measureText(label).width + H * 0.02;
-      ctx.fillRect(this.sx(this.bot.x) - lw / 2, this.sy(this.bot.y) - size * 1.55, lw, H * 0.026);
+      // Keep the name tag fully on screen.
+      const lx = clamp(this.sx(this.bot.x), lw / 2 + 4, W - lw / 2 - 4);
+      ctx.fillRect(lx - lw / 2, this.sy(this.bot.y) - size * 1.55, lw, H * 0.026);
       ctx.fillStyle = '#fff';
-      ctx.fillText(label, this.sx(this.bot.x), this.sy(this.bot.y) - size * 1.55 + H * 0.019);
+      ctx.fillText(label, lx, this.sy(this.bot.y) - size * 1.55 + H * 0.019);
     }
     if (this.endResult?.reason !== 'was-cut') {
       const jumpGlow = this.player.sinceJump < 0.25 ? 'rgba(255,255,255,0.9)' : this.active.speed > 0 ? 'rgba(255,200,0,0.9)' : undefined;

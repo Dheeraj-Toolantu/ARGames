@@ -37,6 +37,33 @@ export interface SaveData {
   settings: Settings;
   history: HistoryEntry[];
   preferredMode: 'ar' | '2d' | null;
+  // ---- Sky Map (location-based) ----
+  /** Caught kites. */
+  collection: CaughtKite[];
+  /** Species ids ever seen / caught (Kite Dex). */
+  dexSeen: string[];
+  dexCaught: string[];
+  items: { hook: number; silver: number; gold: number };
+  /** Wild kite ids already caught or fled (so they don't reappear). */
+  doneWild: string[];
+  /** Stop id → epoch ms when it can be spun again. */
+  stopCooldown: Record<string, number>;
+  /** Arena id → epoch ms when it can be challenged again. */
+  arenaCooldown: Record<string, number>;
+  arenaWins: number;
+  /** Metres walked with real GPS. */
+  walkedM: number;
+  /** Walking-reward milestone reached (km). */
+  walkRewardKm: number;
+}
+
+/** Light-weight copy of world/species CaughtKite to avoid an import cycle. */
+export interface CaughtKite {
+  uid: string;
+  species: string;
+  level: number;
+  caughtAt: string;
+  place: string;
 }
 
 const KEY = 'gameyudhh.kite.save.v1';
@@ -69,6 +96,16 @@ export const defaultSave = (): SaveData => ({
   },
   history: [],
   preferredMode: null,
+  collection: [],
+  dexSeen: [],
+  dexCaught: [],
+  items: { hook: 20, silver: 0, gold: 0 },
+  doneWild: [],
+  stopCooldown: {},
+  arenaCooldown: {},
+  arenaWins: 0,
+  walkedM: 0,
+  walkRewardKm: 0,
 });
 
 export function loadSave(storage: Pick<Storage, 'getItem'> = localStorage): SaveData {
@@ -77,7 +114,7 @@ export function loadSave(storage: Pick<Storage, 'getItem'> = localStorage): Save
     if (!raw) return defaultSave();
     const parsed = JSON.parse(raw);
     const d = defaultSave();
-    return { ...d, ...parsed, settings: { ...d.settings, ...(parsed.settings ?? {}) } };
+    return { ...d, ...parsed, settings: { ...d.settings, ...(parsed.settings ?? {}) }, items: { ...d.items, ...(parsed.items ?? {}) } };
   } catch {
     return defaultSave();
   }
