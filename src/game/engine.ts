@@ -11,7 +11,7 @@ import { emptyControl, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, type Con
 import { KiteTail } from './tail';
 import { duelTick, newFighter, sawRate, segmentIntersection, type Fighter, type Pt } from './duel';
 import type { NetMsg } from '../net/protocol';
-import { drawGround2D, drawItem, drawKite, drawSky2D, drawString, makeBackdrop, type Backdrop, type ItemType } from './render';
+import { drawGround2D, drawItem, drawKite, drawRunner, drawSky2D, drawString, makeBackdrop, type Backdrop, type ItemType } from './render';
 
 export interface GameConfig {
   level: LevelDef;
@@ -67,6 +67,9 @@ export interface Hud {
   wind: WindSample;
   /** Air fuel 0..1. */
   fuel: number;
+  /** Which way the view faces, degrees (0 = where the battle started). */
+  heading: number;
+  running: boolean;
   /** Astra (ultimate) charge 0..1, and seconds left while it is active. */
   astra: number;
   astraOn: number;
@@ -122,6 +125,15 @@ interface FreeKite {
 const DT = 1 / 60;
 /** Half the distance between the two string anchors in a Friend Battle. */
 const NET_HALF_GAP = 0.13;
+/**
+ * The sky wraps all the way round: WORLD_C world units = 360°. A portrait phone
+ * screen (aspect ~0.5) then shows about 45°, close to a phone camera's view.
+ */
+export const WORLD_C = 4;
+/** Shortest signed distance on the 360° circle. */
+export const wrapC = (d: number) => d - WORLD_C * Math.round(d / WORLD_C);
+/** How fast flyers run (world units per second). */
+const RUN = 0.5;
 const KITE_RADIUS = 0.055;
 
 export class Game {
@@ -139,10 +151,17 @@ export class Game {
   private bd: Backdrop;
   private t = 0;
 
-  // Camera "look" offset from the gyroscope (world units).
+  // Camera: cx = world x at the centre of the screen (wraps round 360°), cy = bottom.
   private cx = 0;
   private cy = 0;
   private lookTarget = { x: 0, y: 0 };
+  /** True once the gyroscope drives the view (turn the phone to look around). */
+  private gyro = false;
+  // Where each flyer stands on the ground, and how fast they are running.
+  private pax = 0;
+  private bax = 0;
+  private pRun = 0;
+  private bRun = 0;
   private orientBase: { a: number; b: number } | null = null;
 
   private player: KiteBody;
@@ -152,12 +171,12 @@ export class Game {
   private botDef: KiteDef | null = null;
   private pf: Fighter;
   private bf: Fighter | null = null;
-  private botBrain = { side: 1, flipIn: 2, aim: { x: 0, y: 0 }, shieldUsed: false, cutDelay: 0, dheel: 0 };
+  private botBrain = { side: 1, flipIn: 2, aim: { x: 0, y: 0 }, shieldUsed: false, cutDelay: 0, dheel: 0, lane: 1, laneIn: 6, flee: 0 };
   private free: FreeKite[] = [];
   private crossPt: Pt | null = null;
   private sawEdge = 0;
   // Friend Battle state.
-  private remote: { dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; md?: number; at: number } | null = null;
+  private remote: { dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; md?: number; ax?: number; at: number } | null = null;
   private remoteCut = false;
   private netSendIn = 0;
   private duelSendIn = 0;
@@ -215,9 +234,16 @@ export class Game {
     this.ctx = canvas.getContext('2d')!;
     this.rng = makeRng(cfg.seed);
     this.wind = new Wind(cfg.level.wind, cfg.seed);
-    this.bd = makeBackdrop(cfg.seed + cfg.level.id);
+    this.bd = makeBackdrop(cfg.seed + cfg.level.id, WORLD_C);
     this.timeLeft = cfg.duration;
     this.resize();
+    if (cfg.net) {
+      this.pax = -NET_HALF_GAP;
+      this.bax = NET_HALF_GAP;
+    } else if (cfg.bot) {
+      this.pax = -this.aspect * 0.18;
+      this.bax = this.aspect * 0.28;
+    }
     this.player = newKite(this.playerAnchor(), 1.15);
     this.pf = newFighter(cfg.kite.stringControl);
     if (cfg.bot) {
@@ -318,14 +344,15 @@ export class Game {
     this.pointer = null;
   };
   private onOrient = (e: DeviceOrientationEvent) => {
-    if (!this.cfg.settings.motionLook || this.cfg.mode !== 'ar' || e.alpha == null || e.beta == null) return;
+    if (!this.cfg.settings.motionLook || e.alpha == null || e.beta == null) return;
     if (!this.orientBase) this.orientBase = { a: e.alpha, b: e.beta };
+    this.gyro = true;
     let da = this.orientBase.a - e.alpha;
     if (da > 180) da -= 360;
     if (da < -180) da += 360;
     const db = e.beta - this.orientBase.b;
-    // ~60° horizontal field of view across the screen width.
-    this.lookTarget.x = (da / 60) * this.aspect;
+    // Turning round 360° pans across the whole sky.
+    this.lookTarget.x = (da / 360) * WORLD_C;
     this.lookTarget.y = clamp(db / 50, -0.15, 0.35);
   };
   private onVisibility = () => {
@@ -408,7 +435,15 @@ export class Game {
   }
 
   private sx(x: number) {
-    return (x - this.cx) * this.H;
+    return (wrapC(x - this.cx) + this.aspect / 2) * this.H;
+  }
+  /** Screen x of a point that hangs off a kite (string ends, tail): no wrap jump. */
+  private sxRel(base: number, x: number) {
+    return this.sx(base) + (x - base) * this.H;
+  }
+  /** Left edge of the view in world units. */
+  private get left() {
+    return this.cx - this.aspect / 2;
   }
   private sy(y: number) {
     return this.H - (y - this.cy) * this.H;
@@ -418,29 +453,80 @@ export class Game {
     const r = this.canvas.getBoundingClientRect();
     const u = (clientX - r.left) / r.width;
     const v = (clientY - r.top) / r.height;
-    return { x: this.cx + u * this.aspect, y: this.cy + (1 - v) };
+    return { x: this.left + u * this.aspect, y: this.cy + (1 - v) };
   }
 
+  /** Your hand (the string's end): where you stand, just under the bottom of the view. */
   private playerAnchor(): Pt {
-    // Friend Battles use fixed anchor spacing so both phones share the same geometry.
-    if (this.cfg.net) return { x: this.cx + this.aspect / 2 - NET_HALF_GAP, y: this.cy - 0.06 };
-    const frac = this.cfg.bot ? 0.32 : 0.5;
-    return { x: this.cx + this.aspect * frac, y: this.cy - 0.06 };
+    return { x: this.pax, y: this.cy - 0.06 };
   }
   private botAnchor(): Pt {
-    if (this.cfg.net) return { x: this.cx + this.aspect / 2 + NET_HALF_GAP, y: this.cy - 0.06 };
-    return { x: this.cx + this.aspect * 0.78, y: this.cy - 0.06 };
+    return { x: this.bax, y: this.cy - 0.06 };
   }
   private bounds() {
-    return { ground: this.cy + GROUND_Y, ceiling: this.cy + CEILING_Y, left: this.cx + 0.07, right: this.cx + this.aspect - 0.07 };
+    // No side walls: the sky goes all the way round.
+    return { ground: this.cy + GROUND_Y, ceiling: this.cy + CEILING_Y };
+  }
+
+  /** Move a flyer, their kite and its tail by dx (keeps everyone on the same lap of the circle). */
+  private shiftFrame(who: 'p' | 'b', dx: number) {
+    if (!dx) return;
+    const k = who === 'p' ? this.player : this.bot;
+    const tail = who === 'p' ? this.playerTail : this.botTail;
+    if (who === 'p') this.pax += dx;
+    else this.bax += dx;
+    if (k) k.x += dx;
+    for (const q of tail.pts) {
+      q.x += dx;
+      q.px += dx;
+    }
+  }
+
+  /** Camera: the gyroscope when you turn the phone, otherwise it follows your kite (and the rival when close). */
+  private updateCamera(elapsed: number) {
+    let target: number;
+    let k: number;
+    if (this.gyro) {
+      target = this.lookTarget.x;
+      k = 8;
+    } else {
+      let c = this.player.crashed > 0 ? this.pax : this.player.x * 0.85 + this.pax * 0.15;
+      if (this.bot && Math.abs(wrapC(this.bot.x - this.player.x)) < this.aspect * 0.75) c = this.player.x + wrapC(this.bot.x - this.player.x) * 0.5;
+      target = c;
+      // Never let your own kite leave the screen.
+      const off = Math.abs(wrapC(this.player.x - this.cx)) - this.aspect * 0.36;
+      k = off > 0 ? 9 : 3.5;
+    }
+    this.cx += wrapC(target - this.cx) * Math.min(1, elapsed * k);
+    this.cx = wrapC(this.cx);
+    this.cy += (this.lookTarget.y - this.cy) * Math.min(1, elapsed * 8);
+  }
+
+  /** Flyers run after their kites (or towards where you turn the phone). */
+  private runFlyers(dt: number) {
+    let want = 0;
+    if (this.gyro) {
+      const d = wrapC(this.cx - this.pax);
+      if (Math.abs(d) > 0.04) want = Math.sign(d) * Math.min(RUN * 2.2, Math.abs(d) * 5);
+    } else {
+      const d = this.player.x - this.pax;
+      // Run when you steer that way; a kite only drifting on the wind pulls you along much later.
+      const c = this.ctrl;
+      const steer = c.target ? c.target.x - this.player.x : c.steerX;
+      const lim = Math.sign(steer) === Math.sign(d) && Math.abs(steer) > 0.05 ? 0.3 : 0.8;
+      if (Math.abs(d) > lim && this.player.crashed <= 0) want = Math.sign(d) * Math.min(RUN, (Math.abs(d) - lim) * 5);
+    }
+    this.pRun += (want - this.pRun) * Math.min(1, dt * 6);
+    this.pax += this.pRun * dt;
+    // Keep you on the camera's lap of the circle, and the rival on yours.
+    this.shiftFrame('p', wrapC(this.pax - this.cx) - (this.pax - this.cx));
+    if (this.bot) this.shiftFrame('b', wrapC(this.bax - this.pax) - (this.bax - this.pax));
   }
 
   // ---------- main loop ----------
 
   private frame(now: number, elapsed: number) {
-    // Camera look easing (AR + gyro).
-    this.cx += (this.lookTarget.x - this.cx) * Math.min(1, elapsed * 8);
-    this.cy += (this.lookTarget.y - this.cy) * Math.min(1, elapsed * 8);
+    this.updateCamera(elapsed);
 
     if (this.cfg.mode === 'ar' && this.cfg.video) {
       this.sceneTimer -= elapsed;
@@ -515,7 +601,7 @@ export class Game {
     const hand = this.cfg.hand;
     if (hand) {
       if (!c.target && hand.state.tip) {
-        c.target = { x: this.cx + hand.state.tip.u * this.aspect, y: this.cy + (1 - hand.state.tip.v) };
+        c.target = { x: this.left + hand.state.tip.u * this.aspect, y: this.cy + (1 - hand.state.tip.v) };
       }
       if (hand.jumpQueued) this.jumpQueued = true;
       if (hand.cutQueued) this.cutQueued = true;
@@ -613,6 +699,7 @@ export class Game {
     this.astraOn = Math.max(0, this.astraOn - dt);
     if (this.astraOn > 0) mods.speed *= 1.15;
     const ev = stepKite(this.player, this.cfg.kite, c, this.windNow, pa, dt, mods, this.bounds());
+    this.runFlyers(dt);
     this.pf.slack = this.player.slack;
     if (ev.dived) {
       this.pf.evade = 0.4;
@@ -698,6 +785,31 @@ export class Game {
     const ba = this.botAnchor();
     const skill = def.skill;
 
+    // Rivals move about the 360° field: they stand beside you to fight, switch sides,
+    // roam when you are far away, and run off when they are losing, so you have to chase.
+    const gap = wrapC(this.pax - this.bax);
+    brain.laneIn -= dt;
+    if (brain.laneIn <= 0) {
+      brain.lane *= -1;
+      brain.laneIn = 6 + this.rng() * 5;
+    }
+    if (brain.flee <= 0 && bf.hp < this.pf.hp - 12 && this.crossPt && this.rng() < dt * 0.35 * (0.4 + skill)) {
+      brain.flee = 2.5 + this.rng() * 2.5;
+      this.onToast(`🏃 ${def.name} is running away! Chase the kite`);
+    }
+    let goal: number;
+    if (brain.flee > 0) {
+      brain.flee -= dt;
+      goal = this.bax - Math.sign(gap || 1) * 1.2;
+    } else {
+      goal = this.bax + gap - brain.lane * 0.36;
+    }
+    const d = goal - this.bax;
+    // After running off they walk back slowly, so chasing them pays off.
+    const pace = brain.flee > 0 || Math.abs(gap) < 0.9 ? 1 : 0.45;
+    const want = Math.abs(d) > 0.05 ? Math.sign(d) * Math.min(RUN * (0.6 + 0.4 * skill) * pace, Math.abs(d) * 3) : 0;
+    this.bRun += (want - this.bRun) * Math.min(1, dt * 5);
+    this.bax += this.bRun * dt;
     brain.flipIn -= dt;
     if (brain.flipIn <= 0) {
       brain.side *= -1;
@@ -710,8 +822,8 @@ export class Game {
     const evade = bf.hp < this.pf.hp - 25 && this.rng() < 0.5;
     const orb = bot.fuel < 0.3 ? this.nearestFuel(bot) : null;
     if (orb) {
-      aim = { x: orb.x, y: orb.y };
-    } else if (p.crashed > 0 || evade) {
+      aim = { x: bot.x + wrapC(orb.x - bot.x), y: orb.y };
+    } else if (p.crashed > 0 || evade || brain.flee > 0) {
       aim = { x: ba.x - 0.15 + Math.sin(this.t * 0.7) * 0.2, y: ba.y + 0.85 };
     } else {
       const along = 0.55 + 0.15 * Math.sin(this.t * 0.9);
@@ -868,7 +980,7 @@ export class Game {
       const pa = this.playerAnchor();
       const p = this.player;
       const r3 = (v: number) => Math.round(v * 1000) / 1000;
-      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: (this.active.speed > 0 ? 1 : 0) | (this.astraOn > 0 ? 2 : 0), md: (p.slack ? 1 : 0) | (p.diving > 0 ? 2 : 0) });
+      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: (this.active.speed > 0 ? 1 : 0) | (this.astraOn > 0 ? 2 : 0), md: (p.slack ? 1 : 0) | (p.diving > 0 ? 2 : 0), ax: r3(this.pax) });
     }
   }
 
@@ -877,6 +989,11 @@ export class Game {
     const r = this.remote;
     const bot = this.bot;
     if (!r || !bot) return;
+    // The friend's view is mirrored, so their spot on the circle is at -ax in ours.
+    if (r.ax != null) {
+      const target = this.pax + wrapC(-r.ax - this.pax);
+      this.bax += wrapC(target - this.bax) * Math.min(1, dt * 18);
+    }
     const ba = this.botAnchor();
     const age = Math.min(0.15, this.t - r.at);
     const tx = ba.x - (r.dx + r.vx * age);
@@ -988,7 +1105,7 @@ export class Game {
       const it = this.items[i];
       it.age += dt;
       if (magnet && it.type !== 'shield' && it.type !== 'speed' && it.type !== 'magnet') {
-        const dx = p.x - it.x;
+        const dx = wrapC(p.x - it.x);
         const dy = p.y - it.y;
         const d = Math.hypot(dx, dy);
         if (d < 0.45 && d > 1e-4) {
@@ -996,14 +1113,14 @@ export class Game {
           it.y += (dy / d) * dt * 0.9;
         }
       }
-      if (p.crashed <= 0 && Math.hypot(p.x - it.x, p.y + 0.01 - it.y) < KITE_RADIUS + it.r) {
+      if (p.crashed <= 0 && Math.hypot(wrapC(p.x - it.x), p.y + 0.01 - it.y) < KITE_RADIUS + it.r) {
         this.collect(it);
         this.items.splice(i, 1);
         continue;
       }
       // AI rivals need air fuel too (on this phone only: a friend's phone has its own orbs).
       const b = this.bot;
-      if (it.type === 'fuel' && b && !this.cfg.net && b.crashed <= 0 && Math.hypot(b.x - it.x, b.y + 0.01 - it.y) < KITE_RADIUS + it.r) {
+      if (it.type === 'fuel' && b && !this.cfg.net && b.crashed <= 0 && Math.hypot(wrapC(b.x - it.x), b.y + 0.01 - it.y) < KITE_RADIUS + it.r) {
         b.fuel = Math.min(1, b.fuel + 0.3);
         this.burst(it.x, it.y, 8, '#7fdcff', 0.006);
         this.items.splice(i, 1);
@@ -1030,10 +1147,10 @@ export class Game {
       const v = 0.08 + this.rng() * 0.55; // upper part of the view only
       // In AR, only spawn where the camera sees open sky (BRD 6.4).
       if (this.cfg.mode === 'ar' && this.scene && !isSkyAt(this.scene, u, v)) continue;
-      const x = this.cx + u * this.aspect;
+      const x = this.left + u * this.aspect;
       const y = this.cy + (1 - v);
       const pa = this.playerAnchor();
-      if (Math.hypot(x - pa.x, y - pa.y) > this.player.lineLen * 0.98) continue; // reachable
+      if (Math.hypot(wrapC(x - pa.x), y - pa.y) > this.player.lineLen * 0.98 + 0.4) continue; // reachable (you can run)
       this.items.push({ type, x, y, r: type === 'coin' ? 0.028 : type === 'fuel' ? 0.036 : 0.032, age: 0, life: 9 + this.rng() * 5, phase: this.rng() * 6 });
       return;
     }
@@ -1084,7 +1201,7 @@ export class Game {
     let bd = 0.9;
     for (const it of this.items) {
       if (it.type !== 'fuel') continue;
-      const d = Math.hypot(it.x - k.x, it.y - k.y);
+      const d = Math.hypot(wrapC(it.x - k.x), it.y - k.y);
       if (d < bd) {
         bd = d;
         best = it;
@@ -1165,10 +1282,14 @@ export class Game {
       ctx.fillStyle = 'rgba(80,140,255,0.06)';
       ctx.fillRect(0, 0, W, H);
     } else {
-      drawSky2D(ctx, W, H, this.cfg.level.theme, this.bd, this.t, this.windNow.x);
+      drawSky2D(ctx, W, H, this.cfg.level.theme, this.bd, this.t, this.windNow.x, { cx: this.cx, span: this.aspect, C: WORLD_C });
     }
     this.drawWindStreaks();
-    if (!ar) drawGround2D(ctx, W, H, this.cfg.level.theme, this.bd);
+    if (!ar) {
+      drawGround2D(ctx, W, H, this.cfg.level.theme, this.bd, { cx: this.cx, span: this.aspect, C: WORLD_C });
+      if (this.bot && this.botDef) drawRunner(ctx, this.sx(this.bax), H, this.bRun, this.t, '#c0392b', this.botDef.colors[0]);
+      drawRunner(ctx, this.sx(this.pax), H, this.pRun, this.t, '#2463eb', this.cfg.kite.colors[0]);
+    }
 
     // Items
     for (const it of this.items) {
@@ -1181,7 +1302,9 @@ export class Game {
     const pa = this.playerAnchor();
     // Strings
     if (this.endResult?.reason !== 'was-cut') {
-      drawString(ctx, this.sx(pa.x), this.sy(pa.y), this.sx(this.player.x), this.sy(this.player.y) + size * 0.2, this.player.tension, this.astraOn > 0 ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.5, H * 0.002) * (this.astraOn > 0 ? 1.6 : 1), {
+      // In 2D the string starts at the flyer's raised hand.
+      const handY = ar ? this.sy(pa.y) : H * 0.875;
+      drawString(ctx, this.sxRel(this.player.x, pa.x), handY, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2, this.player.tension, this.astraOn > 0 ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.5, H * 0.002) * (this.astraOn > 0 ? 1.6 : 1), {
         slack: this.player.slack,
         windX: this.windNow.x,
         glow: this.astraOn > 0 ? '#ff7b00' : undefined,
@@ -1190,7 +1313,7 @@ export class Game {
     if (this.bot) {
       const ba = this.botAnchor();
       const bs = this.cfg.net ? !!((this.remote?.md ?? 0) & 1) : this.bot.slack;
-      drawString(ctx, this.sx(ba.x), this.sy(ba.y), this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2, this.bot.tension, 'rgba(255,90,90,0.95)', Math.max(1.5, H * 0.002), { slack: bs, windX: this.windNow.x });
+      drawString(ctx, this.sxRel(this.bot.x, ba.x), ar ? this.sy(ba.y) : H * 0.875, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2, this.bot.tension, 'rgba(255,90,90,0.95)', Math.max(1.5, H * 0.002), { slack: bs, windX: this.windNow.x });
     }
     // Kites
     for (const f of this.free) {
@@ -1211,9 +1334,11 @@ export class Game {
       const lw = ctx.measureText(label).width + H * 0.02;
       // Keep the name tag fully on screen.
       const lx = clamp(this.sx(this.bot.x), lw / 2 + 4, W - lw / 2 - 4);
+      if (Math.abs(this.sx(this.bot.x) - lx) > lw) ctx.globalAlpha = 0;
       ctx.fillRect(lx - lw / 2, this.sy(this.bot.y) - size * 1.55, lw, H * 0.026);
       ctx.fillStyle = '#fff';
       ctx.fillText(label, lx, this.sy(this.bot.y) - size * 1.55 + H * 0.019);
+      ctx.globalAlpha = 1;
     }
     if (this.endResult?.reason !== 'was-cut') {
       const jumpGlow = this.player.sinceJump < 0.25 ? 'rgba(255,255,255,0.9)' : this.active.speed > 0 ? 'rgba(255,200,0,0.9)' : undefined;
@@ -1303,6 +1428,10 @@ export class Game {
       }
     }
 
+    // Off-screen kites: an arrow on the screen edge, with how far round to turn.
+    if (this.bot && this.bf && this.endResult == null) this.edgeArrow(this.bot, this.cfg.bot?.name ?? 'Rival', '#ff5b5b');
+    if (this.player.crashed <= 0) this.edgeArrow(this.player, 'Your kite', '#4cc9f0');
+
     // Finger / fingertip indicators
     const tip = this.cfg.hand?.state.tip;
     if (tip) {
@@ -1328,8 +1457,44 @@ export class Game {
     }
   }
 
+  private edgeArrow(k: KiteBody, label: string, color: string) {
+    const { ctx, W, H } = this;
+    const x = this.sx(k.x);
+    const m = H * 0.03;
+    if (x > -m && x < W + m) return;
+    const right = x > W;
+    const deg = Math.round(Math.abs((wrapC(k.x - this.cx) / WORLD_C) * 360));
+    const ax = right ? W - H * 0.035 : H * 0.035;
+    const ay = clamp(this.sy(k.y), H * 0.3, H * 0.62);
+    const pulse = 1 + Math.sin(this.t * 6) * 0.1;
+    const r = H * 0.026 * pulse;
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = Math.max(2, H * 0.003);
+    ctx.beginPath();
+    const dir = right ? 1 : -1;
+    ctx.moveTo(ax + dir * r, ay);
+    ctx.lineTo(ax - dir * r * 0.7, ay - r);
+    ctx.lineTo(ax - dir * r * 0.7, ay + r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = `800 ${Math.round(H * 0.017)}px system-ui, sans-serif`;
+    ctx.textAlign = right ? 'right' : 'left';
+    const tx = right ? ax - r * 1.1 : ax + r * 1.1;
+    const txt = `${label} ${deg}°`;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+    ctx.strokeText(txt, tx, ay + H * 0.045);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(txt, tx, ay + H * 0.045);
+    ctx.restore();
+  }
+
   private screenTail(tail: KiteTail) {
-    return tail.pts.map((p) => ({ x: this.sx(p.x), y: this.sy(p.y) }));
+    const base = tail.pts[0]?.x ?? 0;
+    return tail.pts.map((p) => ({ x: this.sxRel(base, p.x), y: this.sy(p.y) }));
   }
 
   private drawWindStreaks() {
@@ -1360,6 +1525,8 @@ export class Game {
       timeLeft: Math.max(0, this.timeLeft),
       wind: this.windNow,
       fuel: this.player.fuel,
+      heading: Math.round((((this.cx / WORLD_C) * 360) % 360 + 360) % 360),
+      running: Math.abs(this.pRun) > 0.12,
       astra: this.astra,
       astraOn: this.astraOn,
       slack: this.player.slack,

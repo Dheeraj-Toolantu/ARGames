@@ -803,7 +803,8 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
   set('score', String(h.score));
   set('timer', `⏱ ${fmtTime(h.timeLeft)}`);
   const arrow = h.wind.x > 0.05 ? '→' : h.wind.x < -0.05 ? '←' : '·';
-  set('wind', `🌬️ ${arrow} ${h.wind.kmh} km/h`);
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  set('wind', `🌬️ ${arrow} ${h.wind.kmh} km/h · 🧭 ${dirs[Math.round(h.heading / 45) % 8]}${h.running ? ' · 🏃' : ''}`);
   const goal = root.querySelector('#goalbar') as HTMLElement | null;
   if (goal) {
     goal.style.width = `${Math.min(100, (h.coins / Math.max(1, h.goal)) * 100)}%`;
@@ -1246,7 +1247,7 @@ function settingsScreen() {
       ${sw('vibration', 'Vibration')}
       ${sw('handTracking', 'Fingertip Tracking', 'Control the kite with your index finger via camera (on-device ML). Flick up = jump, pinch = cut.')}
       ${sw('occlusion', 'AR Occlusion', 'Kites fly behind trees and buildings seen by the camera')}
-      ${sw('motionLook', 'Motion Look', 'Turn your phone to look around the AR sky')}
+      ${sw('motionLook', '360° Motion Look', 'Turn your phone (or yourself) to look around the 360° sky and run with your kite. Off: the view follows your kite.')}
       ${sw('lowPower', 'Battery Saver', 'Fewer effects and less frequent scene analysis')}
       ${nearbyAvailable() ? sw('showNearby', 'Show Me to Nearby Players', 'Players within ~2 km see your name, avatar and rough area (~200 m) and can challenge you. GPS mode only.') : ''}
       <div class="setting"><span>Steering Sensitivity</span><input type="range" min="0.5" max="1.6" step="0.1" value="${st.sensitivity}" id="sens" /></div>
@@ -2215,6 +2216,7 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
       '🕹️ <b>Stick</b> (left thumb) steers. Hold <b>🪚 Pull</b> to reel in hard: faster, and you saw harder.',
       '✖️ Steer so your string <b>crosses</b> the other kite\'s string. 🟢 Green ring: you are winning the saw. 🔴 Red: you are losing.',
       '✂️ <b>CUT</b> while the strings cross for a big hit. Losing? Hold <b>🪢 Dheel</b> to let your line out (their saw barely hurts, but you can\'t saw), or <b>💨 Dive</b> away: CUTs miss you while you dive.',
+      '🔄 The battle sky goes <b>all the way round</b>. Turn your phone (or spin round) to look around; red arrows on the screen edge show where the rival is. Your flyer runs after your kite, and rivals run too: when one runs away, <b>chase it</b>!',
       '🔥 <b>Astra</b> fills as you saw, CUT and grab fuel. When it glows, tap it: 5 seconds of double-strength string.',
       '💨 Keep an eye on <b>Air fuel</b>. Fly through blue wind orbs to refill, or your kite loses lift.',
       '⌨️ Keyboard: WASD steer · J pull · K cut · L dheel · Shift dive · Space tug · U power · I astra · P pause. 🎮 Gamepads work too.',
@@ -2326,7 +2328,7 @@ function tutorialCard(note = '') {
     withCamera(() =>
       fly
         ? void play(TUT_FLY, { tutorial: 'fly', tips: ['🕹️ Steer with the stick on the left', '💨 Grab the blue wind orbs: they are your air fuel', '🪚 Hold PULL to dart faster · ⬆️ TUG to jump up', '🪙 Fly through 5 coins!'] })
-        : void play(TUT_CUT, { tutorial: 'cut', bot: PRACTICE_BOT, tips: ['✖️ Steer so the strings cross', '🪚 Hold PULL to saw: green ring = winning', '✂️ Tap CUT while strings cross!', '🪢 Losing? Hold DHEEL or DIVE away', '🔥 Astra glowing? Tap it!'] }),
+        : void play(TUT_CUT, { tutorial: 'cut', bot: PRACTICE_BOT, tips: ['✖️ Steer so the strings cross', '🔄 Lost the rival? Follow the red arrow', '🪚 Hold PULL to saw: green ring = winning', '✂️ Tap CUT while strings cross!', '🪢 Losing? Hold DHEEL or DIVE away', '🔥 Astra glowing? Tap it!'] }),
     ),
   );
 }

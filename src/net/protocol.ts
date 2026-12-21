@@ -19,7 +19,7 @@ export interface NetPlayer {
   v: number;
 }
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export type NetMsg =
   | { t: 'hello'; p: NetPlayer; ack?: boolean }
@@ -32,8 +32,9 @@ export type NetMsg =
   /**
    * Kite state, relative to the sender's own string anchor (x mirrored by the receiver).
    * pw: 1 = Speed power, 2 = Astra (bit flags). md: 1 = Dheel (line out), 2 = diving.
+   * ax: where the sender stands on the 360° circle (sender's own coordinates).
    */
-  | { t: 'st'; dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; md?: number }
+  | { t: 'st'; dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; md?: number; ax?: number }
   /** Guest → host: CUT pressed / shield used. */
   | { t: 'cut' }
   | { t: 'shield' }

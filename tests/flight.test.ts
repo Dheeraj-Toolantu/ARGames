@@ -96,3 +96,13 @@ describe('battle moves', () => {
     expect(b.hp).toBe(100);
   });
 });
+
+import { wrapC, WORLD_C } from '../src/game/engine';
+describe('360° sky', () => {
+  it('measures the short way round the circle', () => {
+    expect(wrapC(0.5)).toBeCloseTo(0.5);
+    expect(wrapC(WORLD_C - 0.5)).toBeCloseTo(-0.5);
+    expect(wrapC(-WORLD_C * 3 + 0.25)).toBeCloseTo(0.25);
+    expect(Math.abs(wrapC(WORLD_C / 2 + 0.01))).toBeLessThanOrEqual(WORLD_C / 2);
+  });
+});

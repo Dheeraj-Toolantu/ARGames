@@ -29,6 +29,8 @@ The on-screen controls follow the same layout as Yodhha: a floating **stick** un
 
 **Air fuel 💨:** kites fly on air fuel. It runs down slowly in flight and faster when you pull, tug or dive. Fly through the swirling **blue wind orbs** to refill. With an empty tank the kite loses lift and sinks; after a crash it relaunches with a little emergency fuel. AI rivals need fuel too.
 
+**360° battles:** the sky goes all the way round (the 2D sky is a panorama with landmarks: a temple to the north, a TV tower to the east, a palace to the south, a minaret to the west). With **360° Motion Look** on (Settings), turn your phone, or turn round yourself, to look around and run with your kite; otherwise the view follows your kite. Your flyer runs after the kite when you steer it sideways. Rivals move about too: they switch sides and run off when they are losing, so you have to chase them. Arrows on the screen edge show where an off-screen kite is and how far round to turn. Friend Battles share the same 360° field.
+
 **Flight:** the kite flies where its nose points and turns at a rate set by its agility, so it swoops in arcs like a real patang. The tail is a simulated rope, the sail flutters in gusts, and a let-out line sags and blows downwind.
 
 ### First run

@@ -3,26 +3,54 @@ import { makeRng } from './rng';
 
 /** Drawing helpers. All take screen-space pixels. */
 
+/**
+ * A 360° panorama for the 2D sky. Positions are world units along the circle
+ * (0..C, where C = 360°); the view shows `span` units centred on `cx`.
+ */
 export interface Backdrop {
+  C: number;
   buildings: { x: number; w: number; h: number; kind: number; hue: number }[];
   trees: { x: number; r: number; h: number }[];
   clouds: { x: number; y: number; s: number; speed: number }[];
   birds: { x: number; y: number; s: number; phase: number; speed: number }[];
 }
 
-export function makeBackdrop(seed: number): Backdrop {
+export interface View {
+  cx: number;
+  span: number;
+  C: number;
+}
+
+const wrapTo = (d: number, C: number) => d - C * Math.round(d / C);
+/** Screen x of a panorama point, or null when it is out of view. */
+function px(v: View, w: number, x: number, margin: number): number | null {
+  const sx = (wrapTo(x - v.cx, v.C) + v.span / 2) * (w / v.span);
+  return sx < -margin || sx > w + margin ? null : sx;
+}
+
+export function makeBackdrop(seed: number, C = 4): Backdrop {
   const r = makeRng(seed);
   const buildings: Backdrop['buildings'] = [];
-  let x = -0.02;
-  while (x < 1.05) {
-    const w = 0.035 + r() * 0.07;
-    buildings.push({ x, w, h: 0.08 + r() * 0.22, kind: r() < 0.18 ? 1 : r() < 0.12 ? 2 : 0, hue: r() });
+  // Landmarks so you can tell which way you are facing: a temple to the north,
+  // a TV tower to the east, a domed palace to the south, a minaret to the west.
+  const landmarks = [
+    { x: 0, w: 0.09, h: 0.3, kind: 2 },
+    { x: C * 0.25, w: 0.035, h: 0.42, kind: 3 },
+    { x: C * 0.5, w: 0.12, h: 0.22, kind: 1 },
+    { x: C * 0.75, w: 0.03, h: 0.36, kind: 4 },
+  ];
+  let x = 0;
+  while (x < C - 0.04) {
+    const w = 0.028 + r() * 0.06;
+    const near = landmarks.some((l) => Math.abs(wrapTo(x + w / 2 - l.x, C)) < l.w * 0.9);
+    if (!near) buildings.push({ x, w, h: 0.07 + r() * 0.2, kind: r() < 0.15 ? 1 : r() < 0.1 ? 2 : 0, hue: r() });
     x += w * (0.75 + r() * 0.35);
   }
-  const trees = Array.from({ length: 14 }, () => ({ x: r(), r: 0.025 + r() * 0.035, h: 0.04 + r() * 0.05 }));
-  const clouds = Array.from({ length: 7 }, () => ({ x: r(), y: 0.45 + r() * 0.5, s: 0.6 + r() * 0.9, speed: 0.4 + r() * 0.8 }));
-  const birds = Array.from({ length: 4 }, () => ({ x: r(), y: 0.55 + r() * 0.35, s: 0.6 + r() * 0.6, phase: r() * 6, speed: 0.03 + r() * 0.04 }));
-  return { buildings, trees, clouds, birds };
+  for (const l of landmarks) buildings.push({ x: l.x - l.w / 2, w: l.w, h: l.h, kind: l.kind, hue: 0.9 });
+  const trees = Array.from({ length: 56 }, () => ({ x: r() * C, r: 0.025 + r() * 0.035, h: 0.04 + r() * 0.05 }));
+  const clouds = Array.from({ length: 26 }, () => ({ x: r() * C, y: 0.45 + r() * 0.5, s: 0.6 + r() * 0.9, speed: 0.4 + r() * 0.8 }));
+  const birds = Array.from({ length: 14 }, () => ({ x: r() * C, y: 0.55 + r() * 0.35, s: 0.6 + r() * 0.6, phase: r() * 6, speed: 0.03 + r() * 0.04 }));
+  return { C, buildings, trees, clouds, birds };
 }
 
 const THEMES: Record<Theme, { sky: string[]; far: string; near: string; ground: string[]; sun: string | null }> = {
@@ -33,7 +61,7 @@ const THEMES: Record<Theme, { sky: string[]; far: string; near: string; ground: 
   festival: { sky: ['#2b1055', '#c0397a', '#ffae6b'], far: '#7a3f74', near: '#3d1f45', ground: ['#5a4a3a', '#3a2e24'], sun: '#ffd27a' },
 };
 
-export function drawSky2D(ctx: CanvasRenderingContext2D, w: number, h: number, theme: Theme, bd: Backdrop, t: number, windX: number) {
+export function drawSky2D(ctx: CanvasRenderingContext2D, w: number, h: number, theme: Theme, bd: Backdrop, t: number, windX: number, view: View = { cx: 0, span: w / h, C: bd.C }) {
   const th = THEMES[theme];
   const g = ctx.createLinearGradient(0, 0, 0, h);
   g.addColorStop(0, th.sky[0]);
@@ -42,8 +70,10 @@ export function drawSky2D(ctx: CanvasRenderingContext2D, w: number, h: number, t
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
 
-  if (th.sun) {
-    const sx = w * 0.8;
+  // The sun stays in one direction, so it moves across the screen as you turn.
+  const sunX = th.sun ? px(view, w, bd.C * 0.08, h * 0.25) : null;
+  if (th.sun && sunX != null) {
+    const sx = sunX;
     const sy = h * (theme === 'festival' ? 0.62 : 0.14);
     const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, h * 0.18);
     sg.addColorStop(0, th.sun);
@@ -53,18 +83,20 @@ export function drawSky2D(ctx: CanvasRenderingContext2D, w: number, h: number, t
     ctx.fillRect(sx - h * 0.2, sy - h * 0.2, h * 0.4, h * 0.4);
   }
 
-  // Clouds drift with the wind.
+  // Clouds drift with the wind, all the way round.
   for (const c of bd.clouds) {
-    const cx = ((((c.x + t * 0.004 * c.speed * (1 + windX * 6)) % 1.3) + 1.3) % 1.3 - 0.15) * w;
-    const cy = h * (1 - c.y);
-    drawCloud(ctx, cx, cy, h * 0.05 * c.s, theme === 'festival' ? 'rgba(255,200,220,0.55)' : 'rgba(255,255,255,0.85)');
+    const x = c.x + t * 0.012 * c.speed * (0.3 + windX * 4);
+    const cx = px(view, w, x, h * 0.15);
+    if (cx == null) continue;
+    drawCloud(ctx, cx, h * (1 - c.y), h * 0.05 * c.s, theme === 'festival' ? 'rgba(255,200,220,0.55)' : 'rgba(255,255,255,0.85)');
   }
 
   // Ambient birds: scenery only, never targets (BRD 6.1).
   ctx.strokeStyle = theme === 'festival' ? 'rgba(40,10,40,0.6)' : 'rgba(30,40,60,0.55)';
   ctx.lineWidth = Math.max(1, h * 0.0025);
   for (const b of bd.birds) {
-    const bx = ((b.x + t * b.speed) % 1.2 - 0.1) * w;
+    const bx = px(view, w, b.x + t * b.speed * 0.5, h * 0.05);
+    if (bx == null) continue;
     const by = h * (1 - b.y) + Math.sin(t * 0.8 + b.phase) * h * 0.01;
     const flap = Math.sin(t * 9 + b.phase) * 0.5 + 0.5;
     const s = h * 0.012 * b.s;
@@ -76,15 +108,41 @@ export function drawSky2D(ctx: CanvasRenderingContext2D, w: number, h: number, t
   }
 }
 
-export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number, theme: Theme, bd: Backdrop) {
+export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number, theme: Theme, bd: Backdrop, view: View = { cx: 0, span: w / h, C: bd.C }) {
   const th = THEMES[theme];
   const base = h * 0.86;
-  // Skyline: towers, domes and temple spires.
+  const unit = w / view.span;
+  // Skyline: towers, domes, temple spires and the four landmarks.
   for (const b of bd.buildings) {
-    const bx = b.x * w;
-    const bw = b.w * w;
+    const bxl = px(view, w, b.x, b.w * unit + h * 0.1);
+    if (bxl == null) continue;
+    const bx = bxl;
+    const bw = b.w * unit;
     const bh = b.h * h;
     ctx.fillStyle = b.hue > 0.5 ? th.far : th.near;
+    if (b.kind === 3) {
+      // TV tower: a thin mast with a pod.
+      ctx.fillRect(bx + bw * 0.4, base - bh, bw * 0.2, bh);
+      ctx.beginPath();
+      ctx.ellipse(bx + bw / 2, base - bh * 0.78, bw * 0.75, bw * 0.35, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(bx + bw / 2 - 1, base - bh - bw * 1.2, 2, bw * 1.2);
+      continue;
+    }
+    if (b.kind === 4) {
+      // Minaret.
+      ctx.fillRect(bx, base - bh, bw, bh);
+      ctx.fillRect(bx - bw * 0.2, base - bh * 0.7, bw * 1.4, bh * 0.04);
+      ctx.beginPath();
+      ctx.arc(bx + bw / 2, base - bh, bw * 0.6, Math.PI, 0);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(bx + bw * 0.1, base - bh - bw * 0.5);
+      ctx.lineTo(bx + bw / 2, base - bh - bw * 1.6);
+      ctx.lineTo(bx + bw * 0.9, base - bh - bw * 0.5);
+      ctx.fill();
+      continue;
+    }
     ctx.fillRect(bx, base - bh, bw, bh);
     if (b.kind === 1) {
       ctx.beginPath();
@@ -115,7 +173,8 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
   ctx.fillRect(0, base, w, h - base);
   // Trees in front of the skyline.
   for (const t of bd.trees) {
-    const tx = t.x * w;
+    const tx = px(view, w, t.x, t.r * h * 2);
+    if (tx == null) continue;
     ctx.fillStyle = '#5b3a22';
     ctx.fillRect(tx - h * 0.004, base - t.h * h * 0.6, h * 0.008, t.h * h * 0.6);
     ctx.fillStyle = theme === 'festival' ? '#2f3d2a' : '#2f7d3b';
@@ -125,6 +184,71 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
     ctx.arc(tx + t.r * h * 0.6, base - t.h * h * 0.5, t.r * h * 0.7, 0, Math.PI * 2);
     ctx.fill();
   }
+  // Compass marks along the ground: N E S W and the steps between.
+  ctx.font = `800 ${Math.round(h * 0.016)}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  const names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  for (let i = 0; i < 8; i++) {
+    const x = px(view, w, (bd.C * i) / 8, 40);
+    if (x == null) continue;
+    ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.85)';
+    ctx.fillText(names[i], x, base + h * 0.028);
+  }
+}
+
+/** The kite flyer standing on the ground; legs swing while running. */
+export function drawRunner(ctx: CanvasRenderingContext2D, x: number, h: number, run: number, t: number, shirt: string, accent: string) {
+  if (x < -h * 0.1 || x > ctx.canvas.width + h * 0.1) return;
+  const s = h * 0.05;
+  const foot = h * 0.975;
+  const hip = foot - s * 0.75;
+  const neck = hip - s * 0.75;
+  const speed = Math.min(1, Math.abs(run) / 0.4);
+  const ph = t * 14;
+  const swing = Math.sin(ph) * 0.7 * speed;
+  const dir = run >= 0 ? 1 : -1;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#2b2b3a';
+  ctx.lineWidth = s * 0.16;
+  // Legs
+  for (const k of [swing, -swing]) {
+    ctx.beginPath();
+    ctx.moveTo(x, hip);
+    ctx.lineTo(x + Math.sin(k) * s * 0.45 * dir, hip + Math.cos(k) * s * 0.75);
+    ctx.stroke();
+  }
+  // Body leans into the run.
+  const lean = 0.25 * speed * dir;
+  const nx = x + Math.sin(lean) * s * 0.75;
+  ctx.strokeStyle = shirt;
+  ctx.lineWidth = s * 0.3;
+  ctx.beginPath();
+  ctx.moveTo(x, hip);
+  ctx.lineTo(nx, neck);
+  ctx.stroke();
+  // Arm up, holding the string (the string's end is just above the hand).
+  ctx.strokeStyle = '#8d5a3b';
+  ctx.lineWidth = s * 0.13;
+  ctx.beginPath();
+  ctx.moveTo(nx, neck + s * 0.1);
+  ctx.lineTo(nx + s * 0.05, neck - s * 0.5);
+  ctx.stroke();
+  // Head with a cap in the kite's colour.
+  ctx.fillStyle = '#8d5a3b';
+  ctx.beginPath();
+  ctx.arc(nx, neck - s * 0.22, s * 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(nx, neck - s * 0.28, s * 0.21, Math.PI, 0);
+  ctx.fill();
+  // Charkhi (spool) in the other hand.
+  ctx.fillStyle = '#d9a441';
+  ctx.beginPath();
+  ctx.arc(nx - s * 0.3 * dir, hip - s * 0.15, s * 0.12, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 export function drawCloud(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
