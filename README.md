@@ -13,13 +13,23 @@ npm run dev        # http://localhost:5173 (use the "Network" URL on your phone)
 
 On a phone, the camera only works over **HTTPS**. The easiest way to get HTTPS is GitHub Pages (see [Deploy](#deploy)). `npm run dev` on localhost works for desktop testing.
 
-| Control | Touch | Fingertip tracking (camera) | Keyboard |
-|---|---|---|---|
-| Steer | Drag anywhere: the kite follows your finger | Point your index finger | Arrows / WASD |
-| Pull (climb faster, saw harder) | Hold your finger down. Uses the yellow Pull bar, which refills when you let go | n/a | Shift |
-| Tug (quick hop up) | Tap, or flick up | Flick the fingertip up | Space |
-| Cut (battles) | ✂️ CUT button (lights up when the strings cross) | Pinch thumb + index finger | C |
-| Power-up | One power button that offers the most useful power right now (🛡️ / ⚡ / 🧲) | n/a | 1 / 2 / 3 |
+The on-screen controls follow the same layout as Yodhha: a floating **stick** under your left thumb and a **button cluster** on the right (size and opacity in Settings). Gamepads work too.
+
+| Control | Touch | Fingertip tracking (camera) | Keyboard | Gamepad |
+|---|---|---|---|---|
+| Steer | Stick (left thumb), or drag on the sky | Point your index finger | WASD / arrows | Left stick / D-pad |
+| 🪚 Pull (reel in: dart faster, saw harder, burns fuel) | Hold **Pull** | n/a | J | X |
+| ✂️ CUT (battles) | **CUT** (lights up when the strings cross) | Pinch thumb + index finger | K (or C) | Y |
+| 🪢 Dheel (let the line out: saw damage mostly blocked, but you can't saw) | Hold **Dheel** | n/a | L | LB / LT |
+| ⬆️ Tug (quick hop up) | **Tug**, or tap the sky | Flick the fingertip up | Space | A |
+| 💨 Dive (fast swoop; CUTs miss you) | **Dive** | n/a | Shift | B |
+| Power-up | Power button (offers the most useful one: 🛡️ / ⚡ / 🧲) | n/a | U (or 1 / 2 / 3) | RB |
+| 🔥 Astra (battles: 5 s of double-strength string) | **Astra** when it glows | n/a | I | RT |
+| Pause | ❚❚ | | P / Esc | Start |
+
+**Air fuel 💨:** kites fly on air fuel. It runs down slowly in flight and faster when you pull, tug or dive. Fly through the swirling **blue wind orbs** to refill. With an empty tank the kite loses lift and sinks; after a crash it relaunches with a little emergency fuel. AI rivals need fuel too.
+
+**Flight:** the kite flies where its nose points and turns at a rate set by its agility, so it swoops in arcs like a real patang. The tail is a simulated rope, the sail flutters in gusts, and a let-out line sags and blows downwind.
 
 ### First run
 
@@ -138,7 +148,8 @@ src/
   storage.ts         local save data, stars, unlocks
   audio.ts           synthesised sound effects and music
   game/engine.ts     game loop, input, spawning, duels, AR compositing, HUD feed
-  game/physics.ts    deterministic kite physics (wind, lift, drag, string constraint, jump)
+  game/physics.ts    deterministic kite physics (nose heading, wind, lift, air fuel, string constraint, tug, dive, dheel)
+  game/tail.ts       rope-simulated kite tail
   game/duel.ts       string-crossing and cut rules (pure functions)
   game/wind.ts       seeded wind field
   game/render.ts     kite, coin, sky and skyline drawing
