@@ -291,7 +291,7 @@ function campaign() {
     board: () => leaderboard(),
     profile: () => profile(),
     settings: () => settingsScreen(),
-    free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Drag to steer, hold to pull up, tap for a quick tug.' } as LevelDef),
+    free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Stick to steer, PULL to dart, and keep grabbing blue wind orbs for fuel.' } as LevelDef),
   };
   $$('[data-go]').forEach((b) => b.addEventListener('click', () => (sfx.click(), go[b.dataset.go!]())));
   $('#tomap').addEventListener('click', home);
@@ -519,12 +519,13 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
           <div class="pill" id="timer">⏱ 0:00</div>
           <div class="grow"></div>
           <div class="pill">⭐ <span id="score">0</span></div>
+          <button class="round sm" id="pause" aria-label="Pause">❚❚</button>
         </div>
         <div class="hud-left${isDuel ? ' duel' : ''}" style="position:absolute;left:10px;top:calc(56px + var(--safe-top));display:grid;gap:6px;pointer-events:none">
           <div class="pill" id="wind">🌬️ Wind 0 km/h</div>
           ${S.mode === 'ar' ? '<div class="pill" id="scene">🔍 Scanning…</div>' : ''}
           ${opts.zone ? `<div class="pill">📍 ${esc(opts.zone.name)}</div>` : ''}
-          <div class="pill hp"><span>✊ Pull</span><div class="meter gold"><i id="energy" style="width:100%"></i></div></div>
+          <div class="pill hp fuel" id="fuelpill"><span>💨 Air fuel</span><div class="meter sky"><i id="fuel" style="width:100%"></i></div></div>
         </div>
         ${isDuel ? `<div class="vsbar">
             <div class="vs-side"><b>You</b><div class="meter"><i id="php" style="width:100%"></i></div><span id="phpn">100</span></div>
@@ -533,12 +534,7 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
           </div>` : ''}
         ${!isDuel ? `<div class="goal"><div class="row between small"><b>🪙 ${L.goalCoins >= 9999 ? 'Free flight' : `Collect ${L.goalCoins} coins`}</b><b id="goaltxt">0 / ${L.goalCoins}</b></div><div class="meter gold" style="margin-top:6px"><i id="goalbar"></i></div></div>` : ''}
         <div class="hint" id="hint">👆 ${esc(L.hint)}</div>
-        <div class="controls">
-          <button class="round" id="pause" aria-label="Pause">❚❚</button>
-          ${L.powerUps ? '<button class="power" id="power" data-p="shield"><b>🛡️</b><em>Shield</em><span>x0</span></button>' : ''}
-          <div class="grow ctl-legend">👉 Drag: steer · ✊ Hold: pull · 👆 Tap: tug</div>
-          ${isDuel ? '<button class="round red idle" id="cut">✂️<br/>CUT</button>' : ''}
-        </div>
+        ${padHtml(isDuel, L.powerUps)}
         <div class="banner hidden" id="banner"></div>
         <div class="countdown" id="count">3</div>
       </div>
@@ -611,18 +607,172 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
     results(L, r, opts);
   };
 
-  const press = (id: string, fn: () => void) => {
-    const el = root.querySelector('#' + id);
-    el?.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      fn();
-    });
-  };
-  press('cut', () => game.cut());
   const power = root.querySelector<HTMLElement>('#power');
-  power?.addEventListener('pointerdown', (e) => (e.preventDefault(), game.usePower(power.dataset.p as PowerType)));
+  const firePower = () => power && game.usePower(power.dataset.p as PowerType);
+  game.onPowerKey = firePower;
+  bindPad(root, game, firePower);
   $('#pause', root).addEventListener('click', () => pauseMenu(root, game, L, opts));
   game.start();
+}
+
+/** Yodhha-style on-screen controls: a floating stick on the left, a button cluster on the right. */
+function padHtml(isDuel: boolean, powers: boolean) {
+  const st = S.save.settings;
+  const b = (act: string, label: string, s: number, r: number, bt: number, extra = '') =>
+    `<button class="tb" data-act="${act}" ${extra} style="--s:${s}px;--r:${r}px;--b:${bt}px">${label}</button>`;
+  return `<section class="pad" style="--bs:${st.padSize};--op:${st.padOpacity}">
+    <div class="stick-zone"></div>
+    <div class="stick" id="stick"><div class="knob" id="knob"></div><span class="stick-tip">Steer</span></div>
+    ${b('pull', '🪚<br/>Pull', 84, 20, 22)}
+    ${isDuel ? b('cut', '✂️<br/>CUT', 66, 112, 44, 'id="cut"') : ''}
+    ${b('dheel', '🪢<br/>Dheel', 60, isDuel ? 172 : 112, isDuel ? 118 : 40)}
+    ${b('tug', '⬆️<br/>Tug', 60, 34, 118)}
+    ${b('dive', '💨<br/>Dive', 56, 108, 122)}
+    ${powers ? `<button class="tb power-tb" data-act="power" id="power" data-p="shield" style="--s:58px;--r:28px;--b:190px"><b>🛡️</b><em>Shield</em><span>x0</span></button>` : ''}
+    ${isDuel ? b('astra', '🔥<br/>Astra', 62, 100, 192, 'id="astra"') : ''}
+  </section>`;
+}
+
+/**
+ * Touch, pen and mouse for the pad. Each finger is tracked on its own, so you can
+ * steer, pull and cut at once. A finger whose release the browser never reported
+ * is let go on the next touch event.
+ */
+function bindPad(root: HTMLElement, game: Game, firePower: () => void) {
+  const pad = root.querySelector<HTMLElement>('.pad');
+  if (!pad) return;
+  const zone = pad.querySelector<HTMLElement>('.stick-zone')!;
+  const stick = pad.querySelector<HTMLElement>('#stick')!;
+  const knob = pad.querySelector<HTMLElement>('#knob')!;
+  const R = 55;
+  const fingers = new Map<string | number, { kind: 'stick' | 'btn'; act?: string; ox: number; oy: number }>();
+  let stickId: string | number | null = null;
+  const vib = () => S.save.settings.vibration && navigator.vibrate?.(8);
+  const tap = (act: string) => {
+    if (act === 'tug') game.jump();
+    else if (act === 'dive') game.dive();
+    else if (act === 'cut') game.cut();
+    else if (act === 'astra') game.useAstra();
+    else if (act === 'power') firePower();
+  };
+  const refresh = () => {
+    const held = new Set<string>();
+    for (const f of fingers.values()) if (f.kind === 'btn' && f.act) held.add(f.act);
+    game.hold('pull', held.has('pull'));
+    game.hold('dheel', held.has('dheel'));
+    pad.querySelectorAll<HTMLElement>('[data-act]').forEach((b) => b.classList.toggle('down', held.has(b.dataset.act!)));
+  };
+  const press = (id: string | number, el: HTMLElement) => {
+    const act = el.dataset.act!;
+    fingers.set(id, { kind: 'btn', act, ox: 0, oy: 0 });
+    vib();
+    tap(act);
+  };
+  const stickStart = (id: string | number, x: number, y: number) => {
+    stickId = id;
+    fingers.set(id, { kind: 'stick', ox: x, oy: y });
+    stick.style.left = x + 'px';
+    stick.style.top = y + 'px';
+    stick.classList.add('on');
+  };
+  const stickMove = (f: { ox: number; oy: number }, x: number, y: number) => {
+    let dx = x - f.ox;
+    let dy = y - f.oy;
+    const d = Math.hypot(dx, dy);
+    if (d > R) {
+      dx *= R / d;
+      dy *= R / d;
+    }
+    knob.style.transform = `translate(${dx}px, ${dy}px)`;
+    const nx = dx / R;
+    const ny = -dy / R;
+    game.setStick(Math.abs(nx) > 0.12 ? nx : 0, Math.abs(ny) > 0.12 ? ny : 0);
+  };
+  const stickEnd = () => {
+    stickId = null;
+    game.setStick(0, 0);
+    knob.style.transform = '';
+    stick.classList.remove('on');
+    stick.style.left = '';
+    stick.style.top = '';
+  };
+  const release = (id: string | number) => {
+    const f = fingers.get(id);
+    if (!f) return;
+    fingers.delete(id);
+    if (f.kind === 'stick') stickEnd();
+  };
+  const all = () => {
+    for (const id of [...fingers.keys()]) release(id);
+    refresh();
+  };
+  const ac = new AbortController();
+  const o = { passive: false, signal: ac.signal } as AddEventListenerOptions;
+  if ('ontouchstart' in window) {
+    const reconcile = (e: TouchEvent) => {
+      const live = new Set([...e.touches].map((t) => t.identifier));
+      for (const id of [...fingers.keys()]) if (!live.has(id as number)) release(id);
+    };
+    pad.addEventListener('touchstart', (e) => {
+      let hit = false;
+      for (const t of e.changedTouches) {
+        const el = t.target instanceof Element ? t.target : null;
+        const b = el?.closest<HTMLElement>('[data-act]');
+        if (b && pad.contains(b)) {
+          press(t.identifier, b);
+          hit = true;
+        } else if (el && zone.contains(el)) {
+          if (stickId === null) stickStart(t.identifier, t.clientX, t.clientY);
+          hit = true;
+        }
+      }
+      if (hit) e.preventDefault();
+      reconcile(e);
+      refresh();
+    }, o);
+    document.addEventListener('touchmove', (e) => {
+      for (const t of e.changedTouches) {
+        const f = fingers.get(t.identifier);
+        if (f?.kind === 'stick') stickMove(f, t.clientX, t.clientY);
+      }
+      if (fingers.size) e.preventDefault();
+    }, o);
+    const end = (e: TouchEvent) => {
+      for (const t of e.changedTouches) release(t.identifier);
+      reconcile(e);
+      refresh();
+    };
+    document.addEventListener('touchend', end, { ...o, capture: true });
+    document.addEventListener('touchcancel', end, { ...o, capture: true });
+  } else {
+    zone.addEventListener('pointerdown', (e) => {
+      if (stickId !== null) return;
+      zone.setPointerCapture(e.pointerId);
+      stickStart('p' + e.pointerId, e.clientX, e.clientY);
+      e.preventDefault();
+    }, o);
+    zone.addEventListener('pointermove', (e) => {
+      const f = fingers.get('p' + e.pointerId);
+      if (f) stickMove(f, e.clientX, e.clientY);
+    }, o);
+    const pend = (e: PointerEvent) => {
+      release('p' + e.pointerId);
+      refresh();
+    };
+    zone.addEventListener('pointerup', pend, o);
+    zone.addEventListener('pointercancel', pend, o);
+    pad.querySelectorAll<HTMLElement>('[data-act]').forEach((b) => {
+      b.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        press('p' + e.pointerId, b);
+        refresh();
+      }, o);
+      for (const ev of ['pointerup', 'pointercancel', 'pointerleave'] as const) b.addEventListener(ev, pend, o);
+    });
+  }
+  window.addEventListener('blur', all, { signal: ac.signal });
+  document.addEventListener('visibilitychange', () => document.hidden && all(), { signal: ac.signal });
+  S.cleanup.push(() => ac.abort());
 }
 
 function fmtTime(s: number) {
@@ -659,8 +809,18 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
     goal.style.width = `${Math.min(100, (h.coins / Math.max(1, h.goal)) * 100)}%`;
     set('goaltxt', L.goalCoins >= 9999 ? `${h.coins}` : `${h.coins} / ${h.goal}`);
   }
-  const en = root.querySelector('#energy') as HTMLElement | null;
-  if (en) en.style.width = `${Math.round(h.energy * 100)}%`;
+  const fu = root.querySelector('#fuel') as HTMLElement | null;
+  if (fu) fu.style.width = `${Math.round(h.fuel * 100)}%`;
+  root.querySelector('#fuelpill')?.classList.toggle('low', h.fuel < 0.2);
+  const astra = root.querySelector<HTMLElement>('#astra');
+  if (astra) {
+    astra.style.setProperty('--fill', `${Math.round((h.astraOn > 0 ? h.astraOn / 5 : h.astra) * 100)}%`);
+    astra.classList.toggle('ready', h.astra >= 1 && h.astraOn <= 0);
+    astra.classList.toggle('on', h.astraOn > 0);
+  }
+  root.querySelector('[data-act="dheel"]')?.classList.toggle('on', h.slack);
+  root.querySelector('[data-act="dive"]')?.classList.toggle('cool', h.diveCooldown > 0);
+  root.querySelector('[data-act="pull"]')?.classList.toggle('empty', h.fuel <= 0);
   const php = root.querySelector('#php') as HTMLElement | null;
   if (php) php.style.width = `${h.playerHp}%`;
   const bhp = root.querySelector('#bhp') as HTMLElement | null;
@@ -685,7 +845,7 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
   if (banner) {
     banner.classList.toggle('hidden', !h.crossing);
     const mood = h.sawEdge > 0.12 ? 'win' : h.sawEdge < -0.12 ? 'lose' : '';
-    const txt = mood === 'win' ? "🪚 You're winning the saw!" : mood === 'lose' ? '⚠️ Losing! Hold to pull or CUT' : '✂️ Strings crossed: CUT now!';
+    const txt = mood === 'win' ? "🪚 You're winning the saw!" : mood === 'lose' ? '⚠️ Losing! PULL harder, DHEEL or DIVE away' : '✂️ Strings crossed: CUT now!';
     if (banner.textContent !== txt) banner.textContent = txt;
     banner.className = `banner ${mood}${h.crossing ? '' : ' hidden'}`;
   }
@@ -1090,6 +1250,8 @@ function settingsScreen() {
       ${sw('lowPower', 'Battery Saver', 'Fewer effects and less frequent scene analysis')}
       ${nearbyAvailable() ? sw('showNearby', 'Show Me to Nearby Players', 'Players within ~2 km see your name, avatar and rough area (~200 m) and can challenge you. GPS mode only.') : ''}
       <div class="setting"><span>Steering Sensitivity</span><input type="range" min="0.5" max="1.6" step="0.1" value="${st.sensitivity}" id="sens" /></div>
+      <div class="setting"><span>Button Size</span><input type="range" min="0.8" max="1.3" step="0.05" value="${st.padSize}" id="padsize" /></div>
+      <div class="setting"><span>Button Opacity</span><input type="range" min="0.4" max="1" step="0.05" value="${st.padOpacity}" id="padop" /></div>
     </div>
     <div class="card stack small" style="margin-top:12px">
       <b>Privacy</b>
@@ -1117,6 +1279,14 @@ function settingsScreen() {
   );
   $('#sens').addEventListener('input', (e) => {
     st.sensitivity = Number((e.target as HTMLInputElement).value);
+    persist();
+  });
+  $('#padsize').addEventListener('input', (e) => {
+    st.padSize = Number((e.target as HTMLInputElement).value);
+    persist();
+  });
+  $('#padop').addEventListener('input', (e) => {
+    st.padOpacity = Number((e.target as HTMLInputElement).value);
     persist();
   });
   $('#reset').addEventListener('click', () => {
@@ -1817,7 +1987,7 @@ function arenaSheet(p: Place) {
       bots: [ch.bot],
       powerUps: true,
       reward: 0,
-      hint: 'Cross strings, then hold to pull harder and tap CUT. Green ring = you are winning.',
+      hint: 'Cross strings, hold PULL to saw and tap CUT. Losing? DHEEL or DIVE. Astra glowing? Tap it!',
     };
     const go = () => play(L, { bot: ch.bot, botKite: ch.kite, arena: p });
     if (S.mode === 'ar' && !(S.video && S.stream?.active)) permissionScreen(go);
@@ -2006,7 +2176,7 @@ function menuSheet() {
       WORLD.tooFast = false;
       skyMap();
     },
-    free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Drag to steer, hold to pull up, tap for a quick tug.' }),
+    free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Stick to steer, PULL to dart, and keep grabbing blue wind orbs for fuel.' }),
   };
   ov.querySelectorAll<HTMLElement>('[data-m]').forEach((b) => b.addEventListener('click', () => (sfx.click(), acts[b.dataset.m!]())));
 }
@@ -2042,21 +2212,23 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
     icon: '✂️',
     title: 'Kite battle',
     lines: [
-      '👉 <b>Drag</b> to steer. ✊ <b>Hold</b> your finger down to pull (climb faster and saw harder). 👆 <b>Tap</b> for a quick tug.',
-      '✖️ Steer so your string <b>crosses</b> the other kite\'s string.',
-      '🟢 Green ring: you are winning the saw. 🔴 Red: you are losing, so pull harder or move away.',
-      '✂️ Tap <b>CUT</b> while the strings cross for a big hit. The power button gives a 🛡️ shield or ⚡ speed.',
-      '🏆 Cut their string, or have more HP when the time runs out.',
+      '🕹️ <b>Stick</b> (left thumb) steers. Hold <b>🪚 Pull</b> to reel in hard: faster, and you saw harder.',
+      '✖️ Steer so your string <b>crosses</b> the other kite\'s string. 🟢 Green ring: you are winning the saw. 🔴 Red: you are losing.',
+      '✂️ <b>CUT</b> while the strings cross for a big hit. Losing? Hold <b>🪢 Dheel</b> to let your line out (their saw barely hurts, but you can\'t saw), or <b>💨 Dive</b> away: CUTs miss you while you dive.',
+      '🔥 <b>Astra</b> fills as you saw, CUT and grab fuel. When it glows, tap it: 5 seconds of double-strength string.',
+      '💨 Keep an eye on <b>Air fuel</b>. Fly through blue wind orbs to refill, or your kite loses lift.',
+      '⌨️ Keyboard: WASD steer · J pull · K cut · L dheel · Shift dive · Space tug · U power · I astra · P pause. 🎮 Gamepads work too.',
     ],
   },
   fly: {
     icon: '🪁',
     title: 'Flying your kite',
     lines: [
-      '👉 <b>Drag</b> your finger to steer the kite.',
-      '✊ <b>Hold</b> your finger down to pull the kite up. This uses the yellow Pull bar, which refills when you let go.',
-      '👆 <b>Tap</b> for a quick tug upwards.',
-      '🪙 Fly through coins to collect them before the time runs out.',
+      '🕹️ Use the <b>stick</b> on the left to steer. The kite flies where its nose points, so turns swoop like a real patang.',
+      '💨 Kites fly on <b>Air fuel</b>. It slowly runs down; fly through the swirling <b>blue wind orbs</b> to refill. Empty = the kite sinks.',
+      '🪚 Hold <b>Pull</b> to reel in and dart faster (burns more fuel). <b>⬆️ Tug</b> jerks it up. <b>💨 Dive</b> swoops fast. Hold <b>🪢 Dheel</b> to let the line out.',
+      '🪙 Fly through coins to collect them before the time runs out. You can also drag a finger on the sky to steer.',
+      '⌨️ Keyboard: WASD steer · J pull · Space tug · Shift dive · L dheel. 🎮 Gamepads work too.',
     ],
   },
   friend: {
@@ -2132,8 +2304,8 @@ function tutorialCard(note = '') {
   if (step !== 'fly' && step !== 'cut') return home();
   const fly = step === 'fly';
   const bullets = fly
-    ? ['👉 <b>Drag</b> your finger to steer', '✊ <b>Hold</b> your finger down to pull the kite up', '👆 <b>Tap</b> for a quick tug', '🪙 Grab <b>5 coins</b>']
-    : ['✖️ Steer so your string <b>crosses</b> the coach\'s string', '✊ <b>Hold</b> to pull harder: a <b>green</b> ring means you\'re winning', '✂️ Tap <b>CUT</b> while the strings cross', '🛡️ The power button gives you a shield'];
+    ? ['🕹️ Steer with the <b>stick</b> (left thumb)', '💨 Fly through <b>blue wind orbs</b>: they are your <b>air fuel</b>', '🪚 Hold <b>Pull</b> to dart faster, <b>⬆️ Tug</b> to jump up', '🪙 Grab <b>5 coins</b>']
+    : ['✖️ Steer so your string <b>crosses</b> the coach\'s string', '🪚 Hold <b>Pull</b> to saw: a <b>green</b> ring means you\'re winning', '✂️ Tap <b>CUT</b> while the strings cross', '🪢 Losing? Hold <b>Dheel</b> or <b>💨 Dive</b> away. 🔥 Tap <b>Astra</b> when it glows'];
   show(`
     <div class="stack center" style="padding-top:3vh">
       <div class="tut-steps">${[1, 2, 3].map((i) => `<i class="${i <= (fly ? 1 : 2) ? 'on' : ''}"></i>`).join('')}</div>
@@ -2153,8 +2325,8 @@ function tutorialCard(note = '') {
   $('#go').addEventListener('click', () =>
     withCamera(() =>
       fly
-        ? void play(TUT_FLY, { tutorial: 'fly', tips: ['👉 Drag your finger to steer', '✊ Hold your finger down to pull up', '👆 Tap for a quick tug', '🪙 Fly through 5 coins!'] })
-        : void play(TUT_CUT, { tutorial: 'cut', bot: PRACTICE_BOT, tips: ['✖️ Steer so the strings cross', '✊ Hold to pull: green ring = winning', '✂️ Tap CUT while strings cross!'] }),
+        ? void play(TUT_FLY, { tutorial: 'fly', tips: ['🕹️ Steer with the stick on the left', '💨 Grab the blue wind orbs: they are your air fuel', '🪚 Hold PULL to dart faster · ⬆️ TUG to jump up', '🪙 Fly through 5 coins!'] })
+        : void play(TUT_CUT, { tutorial: 'cut', bot: PRACTICE_BOT, tips: ['✖️ Steer so the strings cross', '🪚 Hold PULL to saw: green ring = winning', '✂️ Tap CUT while strings cross!', '🪢 Losing? Hold DHEEL or DIVE away', '🔥 Astra glowing? Tap it!'] }),
     ),
   );
 }
@@ -2482,7 +2654,7 @@ interface FriendState {
   onChange: () => void;
 }
 let FB: FriendState | null = null;
-const FRIEND_LEVEL: LevelDef = { ...LEVELS[2], id: 3, title: 'Friend Battle', subtitle: 'Live 1 vs 1', duration: 90, bots: [], hint: 'Cross strings with your friend, then hold to pull harder and tap CUT. Green ring = you are winning.' };
+const FRIEND_LEVEL: LevelDef = { ...LEVELS[2], id: 3, title: 'Friend Battle', subtitle: 'Live 1 vs 1', duration: 90, bots: [], hint: 'Cross strings, hold PULL to saw and tap CUT. Losing? DHEEL or DIVE. Astra glowing? Tap it!' };
 
 const kitePower = (k: Pick<KiteDef, 'agility' | 'lift' | 'stability' | 'stringControl'>) => Math.round((k.agility + k.lift + k.stability + k.stringControl) * 250);
 

@@ -8,6 +8,7 @@ import { sfx, buzz } from '../audio';
 import { makeRng, clamp } from './rng';
 import { Wind, type WindSample } from './wind';
 import { emptyControl, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, type Control, type KiteBody } from './physics';
+import { KiteTail } from './tail';
 import { duelTick, newFighter, sawRate, segmentIntersection, type Fighter, type Pt } from './duel';
 import type { NetMsg } from '../net/protocol';
 import { drawGround2D, drawItem, drawKite, drawSky2D, drawString, makeBackdrop, type Backdrop, type ItemType } from './render';
@@ -64,7 +65,15 @@ export interface Hud {
   goal: number;
   timeLeft: number;
   wind: WindSample;
-  energy: number;
+  /** Air fuel 0..1. */
+  fuel: number;
+  /** Astra (ultimate) charge 0..1, and seconds left while it is active. */
+  astra: number;
+  astraOn: number;
+  /** Line let out (Dheel) right now. */
+  slack: boolean;
+  /** Seconds until Dive can be used again. */
+  diveCooldown: number;
   tension: number;
   powers: Record<PowerType, number>;
   active: Record<PowerType, number>;
@@ -137,18 +146,18 @@ export class Game {
   private orientBase: { a: number; b: number } | null = null;
 
   private player: KiteBody;
-  private playerTail: Pt[] = [];
+  private playerTail = new KiteTail();
   private bot: KiteBody | null = null;
-  private botTail: Pt[] = [];
+  private botTail = new KiteTail();
   private botDef: KiteDef | null = null;
   private pf: Fighter;
   private bf: Fighter | null = null;
-  private botBrain = { side: 1, flipIn: 2, aim: { x: 0, y: 0 }, shieldUsed: false, cutDelay: 0 };
+  private botBrain = { side: 1, flipIn: 2, aim: { x: 0, y: 0 }, shieldUsed: false, cutDelay: 0, dheel: 0 };
   private free: FreeKite[] = [];
   private crossPt: Pt | null = null;
   private sawEdge = 0;
   // Friend Battle state.
-  private remote: { dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; at: number } | null = null;
+  private remote: { dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; md?: number; at: number } | null = null;
   private remoteCut = false;
   private netSendIn = 0;
   private duelSendIn = 0;
@@ -165,6 +174,15 @@ export class Game {
   private jumpQueued = false;
   private cutQueued = false;
   private boostHeld = false;
+  // On-screen pad (joystick + buttons) and gamepad.
+  private stick = { x: 0, y: 0 };
+  private held = { pull: false, dheel: false };
+  private diveQueued = false;
+  private astraQueued = false;
+  private padPrev: boolean[] = [];
+  private astra = 0;
+  private astraOn = 0;
+  private emptyWarned = false;
 
   private score = 0;
   private coins = 0;
@@ -249,9 +267,15 @@ export class Game {
 
   private onResize = () => this.resize();
   private onKeyDown = (e: KeyboardEvent) => {
-    this.keys.add(e.key.toLowerCase());
-    if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'w') this.jumpQueued = true;
-    if (e.key.toLowerCase() === 'c') this.cutQueued = true;
+    if (e.repeat) return;
+    const k = e.key.toLowerCase();
+    this.keys.add(k);
+    // Same layout as Yodhha: WASD steer · J pull · K cut · L dheel · Shift dive · Space tug · U power · I astra.
+    if (k === ' ') this.jumpQueued = true;
+    if (k === 'k' || k === 'c') this.cutQueued = true;
+    if (e.key === 'Shift') this.diveQueued = true;
+    if (k === 'i') this.astraQueued = true;
+    if (k === 'u') this.onPowerKey();
     if (e.key === '1') this.usePower('shield');
     if (e.key === '2') this.usePower('speed');
     if (e.key === '3') this.usePower('magnet');
@@ -338,6 +362,22 @@ export class Game {
   setBoost(on: boolean) {
     this.boostHeld = on;
   }
+  /** Joystick, -1..1 each axis (y up). */
+  setStick(x: number, y: number) {
+    this.stick.x = x;
+    this.stick.y = y;
+  }
+  hold(act: 'pull' | 'dheel', on: boolean) {
+    this.held[act] = on;
+  }
+  dive() {
+    this.diveQueued = true;
+  }
+  useAstra() {
+    this.astraQueued = true;
+  }
+  /** Called for the U key / gamepad: the UI decides which power-up fits. */
+  onPowerKey: () => void = () => {};
   usePower(p: PowerType) {
     if (this.paused || this.ended || this.countdown > 0 || this.powers[p] <= 0 || this.active[p] > 0) return;
     this.powers[p]--;
@@ -459,11 +499,18 @@ export class Game {
   private gatherControl(): Control {
     const c = this.ctrl;
     c.target = null;
-    c.steerX = (this.keys.has('arrowright') || this.keys.has('d') ? 1 : 0) - (this.keys.has('arrowleft') || this.keys.has('a') ? 1 : 0);
-    c.steerY = (this.keys.has('arrowup') || this.keys.has('w') ? 0.6 : 0) - (this.keys.has('arrowdown') || this.keys.has('s') ? 1 : 0);
-    // Hold a finger down to pull the string (boost); let go to glide.
+    const K = (...ks: string[]) => ks.some((k) => this.keys.has(k));
+    c.steerX = (K('arrowright', 'd') ? 1 : 0) - (K('arrowleft', 'a') ? 1 : 0);
+    c.steerY = (K('arrowup', 'w') ? 1 : 0) - (K('arrowdown', 's') ? 1 : 0);
+    if (Math.abs(this.stick.x) + Math.abs(this.stick.y) > 0.01) {
+      c.steerX = this.stick.x;
+      c.steerY = this.stick.y;
+    }
+    // Hold a finger down on the sky to pull the string; let go to glide.
     const holding = !!this.pointer && performance.now() - this.pointer.downT > 260;
-    c.boost = this.boostHeld || this.keys.has('shift') || holding;
+    c.boost = this.boostHeld || this.held.pull || K('j') || holding;
+    c.dheel = this.held.dheel || K('l');
+    this.readPad(c);
     if (this.pointer) c.target = this.clientToWorld(this.pointer.x, this.pointer.y);
     const hand = this.cfg.hand;
     if (hand) {
@@ -477,7 +524,35 @@ export class Game {
     }
     c.jump = this.jumpQueued;
     this.jumpQueued = false;
+    c.dive = this.diveQueued;
+    this.diveQueued = false;
     return c;
+  }
+
+  /** Gamepad, Yodhha layout: stick steer · X pull · Y cut · LB/LT dheel · B dive · A tug · RB power · RT astra. */
+  private readPad(c: Control) {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = pads && [...pads].find((p) => p && p.connected);
+    if (!pad) return;
+    const ax = pad.axes[0] || 0;
+    const ay = pad.axes[1] || 0;
+    if (Math.abs(ax) > 0.2) c.steerX = ax;
+    if (Math.abs(ay) > 0.2) c.steerY = -ay;
+    const B = (i: number) => !!pad.buttons[i]?.pressed;
+    if (B(14)) c.steerX = -1;
+    if (B(15)) c.steerX = 1;
+    if (B(12)) c.steerY = 1;
+    if (B(13)) c.steerY = -1;
+    if (B(2)) c.boost = true;
+    if (B(4) || B(6)) c.dheel = true;
+    const tap = (i: number) => B(i) && !this.padPrev[i];
+    if (tap(0)) this.jumpQueued = true;
+    if (tap(1)) this.diveQueued = true;
+    if (tap(3)) this.cutQueued = true;
+    if (tap(5)) this.onPowerKey();
+    if (tap(7)) this.astraQueued = true;
+    if (tap(9)) this.setPaused(!this.paused);
+    this.padPrev = pad.buttons.map((b) => b.pressed);
   }
 
   private update(dt: number) {
@@ -535,7 +610,21 @@ export class Game {
     const c = this.gatherControl();
     const pa = this.playerAnchor();
     const mods = { speed: this.active.speed > 0 ? 1.5 : 1, sensitivity: this.cfg.settings.sensitivity };
+    this.astraOn = Math.max(0, this.astraOn - dt);
+    if (this.astraOn > 0) mods.speed *= 1.15;
     const ev = stepKite(this.player, this.cfg.kite, c, this.windNow, pa, dt, mods, this.bounds());
+    this.pf.slack = this.player.slack;
+    if (ev.dived) {
+      this.pf.evade = 0.4;
+      sfx.jump();
+      this.burst(this.player.x, this.player.y, 8, 'rgba(160,230,255,0.8)', 0.006);
+    }
+    if (ev.emptied && !this.emptyWarned) {
+      this.emptyWarned = true;
+      this.onToast('💨 Out of air fuel! Fly through the blue wind orbs');
+    }
+    if (this.player.fuel > 0.25) this.emptyWarned = false;
+    this.tryAstra();
     if (ev.jumped) {
       sfx.jump();
       this.burst(this.player.x, this.player.y - 0.04, 6, 'rgba(255,255,255,0.8)', 0.006);
@@ -572,20 +661,32 @@ export class Game {
   }
 
   private recordTails() {
-    const push = (tail: Pt[], b: KiteBody, size: number) => {
-      const sx = this.sx(b.x);
-      const sy = this.sy(b.y) + size * 0.95;
-      tail.unshift({ x: sx, y: sy });
-      // Gravity + wind pull the tail down-wind.
-      for (let i = 1; i < tail.length; i++) {
-        tail[i].y += this.H * 0.0016;
-        tail[i].x -= this.windNow.x * this.H * 0.003;
-      }
-      if (tail.length > 18) tail.length = 18;
-    };
-    const size = this.H * 0.06;
-    push(this.playerTail, this.player, size);
-    if (this.bot) push(this.botTail, this.bot, size);
+    const w = this.windNow.x;
+    this.playerTail.step(this.player, w, DT);
+    if (this.bot) this.botTail.step(this.bot, w, DT);
+  }
+
+  /** Astra: a 5-second burst (saw and CUT x1.8, faster kite) once the meter is full. */
+  private tryAstra() {
+    const want = this.astraQueued;
+    this.astraQueued = false;
+    if (!want) return;
+    if (!this.bot) return this.onToast('Astra works in kite battles.');
+    if (this.astraOn > 0) return;
+    if (this.astra < 1) return this.onToast(`🔥 Astra is charging (${Math.floor(this.astra * 100)}%): saw, CUT and grab fuel to fill it`);
+    this.astra = 0;
+    this.astraOn = 5;
+    sfx.power();
+    buzz([30, 30, 60], this.cfg.settings.vibration);
+    this.burst(this.player.x, this.player.y, 24, '#ff9f1c', 0.009);
+    this.floatText(this.player.x, this.player.y + 0.1, '🔥 ASTRA!', '#ffb347');
+  }
+
+  private charge(v: number) {
+    if (!this.bot || this.astraOn > 0) return;
+    const was = this.astra;
+    this.astra = Math.min(1, this.astra + v);
+    if (was < 1 && this.astra >= 1) this.onToast('🔥 Astra ready! Tap ASTRA (I)');
   }
 
   private updateBot(dt: number) {
@@ -607,7 +708,10 @@ export class Game {
     let aim: Pt;
     const p = this.player;
     const evade = bf.hp < this.pf.hp - 25 && this.rng() < 0.5;
-    if (p.crashed > 0 || evade) {
+    const orb = bot.fuel < 0.3 ? this.nearestFuel(bot) : null;
+    if (orb) {
+      aim = { x: orb.x, y: orb.y };
+    } else if (p.crashed > 0 || evade) {
       aim = { x: ba.x - 0.15 + Math.sin(this.t * 0.7) * 0.2, y: ba.y + 0.85 };
     } else {
       const along = 0.55 + 0.15 * Math.sin(this.t * 0.9);
@@ -627,15 +731,23 @@ export class Game {
     brain.aim.x += (aim.x - brain.aim.x) * react;
     brain.aim.y += (aim.y - brain.aim.y) * react;
 
+    // Losing the saw? Skilled rivals let the line out (Dheel) or dive away.
+    const losing = this.crossPt != null && this.sawEdge > 0.3;
+    if (losing && !brain.dheel && this.rng() < skill * dt * 1.5) brain.dheel = 0.6 + this.rng() * 0.6;
+    brain.dheel = Math.max(0, brain.dheel - dt);
     const ctl: Control = {
       target: { x: brain.aim.x, y: brain.aim.y },
       steerX: 0,
       steerY: 0,
       jump: bot.y < this.cy + 0.3 && this.rng() < 0.08,
-      boost: this.crossPt != null && this.rng() < skill,
+      boost: this.crossPt != null && brain.dheel <= 0 && this.rng() < skill,
+      dheel: brain.dheel > 0,
+      dive: losing && this.pf.cutCooldown <= 0.2 && this.rng() < skill * dt * 0.8,
     };
     const scale = 0.55 + skill * 0.45;
-    stepKite(bot, this.botDef!, ctl, this.windNow, ba, dt, { speed: scale, sensitivity: 1 }, this.bounds());
+    const bev = stepKite(bot, this.botDef!, ctl, this.windNow, ba, dt, { speed: scale, sensitivity: 1 }, this.bounds());
+    bf.slack = bot.slack;
+    if (bev.dived) bf.evade = 0.4;
 
     // Defensive shield once per match when losing a saw fight.
     if (!brain.shieldUsed && this.crossPt && bf.hp < 45 && this.rng() < skill * 0.05) {
@@ -657,7 +769,7 @@ export class Game {
     const alive = this.player.crashed <= 0 && this.bot.crashed <= 0;
     this.crossPt = alive ? segmentIntersection(pa, this.player, ba, this.bot) : null;
     const crossing = this.crossPt != null;
-    this.pf.speedMod = this.active.speed > 0 ? 1.4 : 1;
+    this.pf.speedMod = (this.active.speed > 0 ? 1.4 : 1) * (this.astraOn > 0 ? 1.8 : 1);
     if (crossing) {
       // Who is sawing harder right now? Drives the saw marker colour and the HUD tip.
       const mine = sawRate(speedOf(this.player), this.pf, this.bf);
@@ -677,6 +789,7 @@ export class Game {
       }
     }
     const res = duelTick(this.pf, this.bf, { crossing, aSpeed: speedOf(this.player), bSpeed: speedOf(this.bot), aCut: wantCut, bCut: botCut }, dt);
+    this.charge(res.bDamage * 0.011 + (res.aCutLanded ? 0.1 : 0));
     if (crossing && this.crossPt) {
       if (this.rng() < 0.5) {
         this.particles.push({ x: this.crossPt.x, y: this.crossPt.y, vx: (this.rng() - 0.5) * 0.6, vy: (this.rng() - 0.3) * 0.6, life: 0.3, max: 0.3, color: '#fff7b0', size: 0.006 });
@@ -755,7 +868,7 @@ export class Game {
       const pa = this.playerAnchor();
       const p = this.player;
       const r3 = (v: number) => Math.round(v * 1000) / 1000;
-      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: this.active.speed > 0 ? 1 : 0 });
+      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: (this.active.speed > 0 ? 1 : 0) | (this.astraOn > 0 ? 2 : 0), md: (p.slack ? 1 : 0) | (p.diving > 0 ? 2 : 0) });
     }
   }
 
@@ -800,10 +913,15 @@ export class Game {
       this.sparks(crossing);
       return;
     }
-    bf.speedMod = this.remote?.pw ? 1.4 : 1;
+    const pw = this.remote?.pw ?? 0;
+    const md = this.remote?.md ?? 0;
+    bf.speedMod = (pw & 1 ? 1.4 : 1) * (pw & 2 ? 1.8 : 1);
+    bf.slack = !!(md & 1);
+    if (md & 2) bf.evade = Math.max(bf.evade, 0.12);
     const bCut = this.remoteCut;
     this.remoteCut = false;
     const res = duelTick(this.pf, bf, { crossing, aSpeed: speedOf(this.player), bSpeed: this.remote?.sp ?? speedOf(bot), aCut: wantCut, bCut }, dt);
+    this.charge(res.bDamage * 0.011 + (res.aCutLanded ? 0.1 : 0));
     this.sparks(crossing);
     let w: 'a' | 'b' | 'draw' | null = res.winner;
     if (!w && this.timeLeft <= 0) w = Math.abs(this.pf.hp - bf.hp) < 0.5 ? 'draw' : this.pf.hp > bf.hp ? 'a' : 'b';
@@ -822,6 +940,7 @@ export class Game {
   /** Guest: adopt the host's duel state. The host is "a"; we are "b". */
   private applyHostDuel(m: Extract<NetMsg, { t: 'duel' }>) {
     if (this.endResult || !this.bf) return;
+    this.charge(Math.max(0, this.bf.hp - m.ahp) * 0.011 + (m.ev === 'b' ? 0.1 : 0));
     this.pf.hp = m.bhp;
     this.bf.hp = m.ahp;
     this.pf.shield = m.bsh;
@@ -856,7 +975,7 @@ export class Game {
 
   private updateItems(dt: number) {
     const lvl = this.cfg.level;
-    const maxItems = lvl.kind === 'duel' || lvl.kind === 'tournament' ? 3 : 6;
+    const maxItems = lvl.kind === 'duel' || lvl.kind === 'tournament' ? 4 : 6;
     const lowSky = this.cfg.mode === 'ar' && this.lowSkyFor > 1;
     this.spawnIn -= dt;
     if (this.spawnIn <= 0 && this.items.length < maxItems && !lowSky) {
@@ -882,6 +1001,14 @@ export class Game {
         this.items.splice(i, 1);
         continue;
       }
+      // AI rivals need air fuel too (on this phone only: a friend's phone has its own orbs).
+      const b = this.bot;
+      if (it.type === 'fuel' && b && !this.cfg.net && b.crashed <= 0 && Math.hypot(b.x - it.x, b.y + 0.01 - it.y) < KITE_RADIUS + it.r) {
+        b.fuel = Math.min(1, b.fuel + 0.3);
+        this.burst(it.x, it.y, 8, '#7fdcff', 0.006);
+        this.items.splice(i, 1);
+        continue;
+      }
       if (it.age > it.life) this.items.splice(i, 1);
     }
   }
@@ -890,9 +1017,14 @@ export class Game {
     const lvl = this.cfg.level;
     const r = this.rng();
     let type: ItemType = 'coin';
-    if (lvl.powerUps && r < 0.09) type = (['shield', 'speed', 'magnet'] as const)[Math.floor(this.rng() * 3)];
-    else if (r < 0.19) type = 'star';
-    else if (r < 0.22) type = 'gem';
+    const duel = lvl.kind === 'duel' || lvl.kind === 'tournament';
+    const lowest = Math.min(this.player.fuel, this.bot && !this.cfg.net ? this.bot.fuel : 1);
+    const orbs = this.items.filter((i) => i.type === 'fuel').length;
+    const fuelChance = lowest < 0.45 ? 0.55 : duel ? 0.35 : 0.2;
+    if ((lowest < 0.5 && orbs === 0) || r < fuelChance) type = 'fuel';
+    else if (lvl.powerUps && r < fuelChance + 0.09) type = (['shield', 'speed', 'magnet'] as const)[Math.floor(this.rng() * 3)];
+    else if (r < fuelChance + 0.19) type = 'star';
+    else if (r < fuelChance + 0.22) type = 'gem';
     for (let attempt = 0; attempt < 14; attempt++) {
       const u = 0.08 + this.rng() * 0.84;
       const v = 0.08 + this.rng() * 0.55; // upper part of the view only
@@ -902,7 +1034,7 @@ export class Game {
       const y = this.cy + (1 - v);
       const pa = this.playerAnchor();
       if (Math.hypot(x - pa.x, y - pa.y) > this.player.lineLen * 0.98) continue; // reachable
-      this.items.push({ type, x, y, r: type === 'coin' ? 0.028 : 0.032, age: 0, life: 9 + this.rng() * 5, phase: this.rng() * 6 });
+      this.items.push({ type, x, y, r: type === 'coin' ? 0.028 : type === 'fuel' ? 0.036 : 0.032, age: 0, life: 9 + this.rng() * 5, phase: this.rng() * 6 });
       return;
     }
   }
@@ -910,6 +1042,14 @@ export class Game {
   private collect(it: Item) {
     const v = this.cfg.settings.vibration;
     switch (it.type) {
+      case 'fuel':
+        this.player.fuel = Math.min(1, this.player.fuel + 0.3);
+        this.charge(0.06);
+        sfx.power();
+        buzz(15, v);
+        this.floatText(it.x, it.y, '+💨 fuel', '#7fdcff');
+        this.burst(it.x, it.y, 12, '#7fdcff', 0.007);
+        return;
       case 'coin':
         this.coins++;
         this.score += 10;
@@ -937,6 +1077,20 @@ export class Game {
         this.floatText(it.x, it.y, `+1 ${it.type}`, '#ffffff');
     }
     this.burst(it.x, it.y, 10, it.type === 'gem' ? '#7df9ff' : '#ffd60a', 0.007);
+  }
+
+  private nearestFuel(k: KiteBody): Item | null {
+    let best: Item | null = null;
+    let bd = 0.9;
+    for (const it of this.items) {
+      if (it.type !== 'fuel') continue;
+      const d = Math.hypot(it.x - k.x, it.y - k.y);
+      if (d < bd) {
+        bd = d;
+        best = it;
+      }
+    }
+    return best;
   }
 
   private updateFree(dt: number) {
@@ -1027,20 +1181,28 @@ export class Game {
     const pa = this.playerAnchor();
     // Strings
     if (this.endResult?.reason !== 'was-cut') {
-      drawString(ctx, this.sx(pa.x), this.sy(pa.y), this.sx(this.player.x), this.sy(this.player.y) + size * 0.2, this.player.tension, 'rgba(255,255,255,0.95)', Math.max(1.5, H * 0.002));
+      drawString(ctx, this.sx(pa.x), this.sy(pa.y), this.sx(this.player.x), this.sy(this.player.y) + size * 0.2, this.player.tension, this.astraOn > 0 ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.5, H * 0.002) * (this.astraOn > 0 ? 1.6 : 1), {
+        slack: this.player.slack,
+        windX: this.windNow.x,
+        glow: this.astraOn > 0 ? '#ff7b00' : undefined,
+      });
     }
     if (this.bot) {
       const ba = this.botAnchor();
-      drawString(ctx, this.sx(ba.x), this.sy(ba.y), this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2, this.bot.tension, 'rgba(255,90,90,0.95)', Math.max(1.5, H * 0.002));
+      const bs = this.cfg.net ? !!((this.remote?.md ?? 0) & 1) : this.bot.slack;
+      drawString(ctx, this.sx(ba.x), this.sy(ba.y), this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2, this.bot.tension, 'rgba(255,90,90,0.95)', Math.max(1.5, H * 0.002), { slack: bs, windX: this.windNow.x });
     }
     // Kites
     for (const f of this.free) {
-      drawKite(ctx, this.sx(f.body.x), this.sy(f.body.y), size, f.body.angle, f.def, [], { alpha: Math.max(0, 1 - f.t / 4) });
+      drawKite(ctx, this.sx(f.body.x), this.sy(f.body.y), size, f.body.angle, f.def, [], { alpha: Math.max(0, 1 - f.t / 4), t: this.t, flutter: 1.2 });
     }
     if (this.bot && this.botDef) {
-      drawKite(ctx, this.sx(this.bot.x), this.sy(this.bot.y), size, this.bot.angle, this.botDef, this.botTail, {
+      drawKite(ctx, this.sx(this.bot.x), this.sy(this.bot.y), size, this.bot.angle, this.botDef, this.screenTail(this.botTail), {
         alpha: this.bot.crashed > 0 ? 0.5 : 1,
         shield: (this.bf?.shield ?? 0) > 0,
+        t: this.t,
+        flutter: 0.3 + Math.abs(this.windNow.y) + (1 - this.bot.tension) * 0.5,
+        fire: this.cfg.net ? !!((this.remote?.pw ?? 0) & 2) : false,
       });
       ctx.font = `600 ${Math.round(H * 0.018)}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
@@ -1055,10 +1217,13 @@ export class Game {
     }
     if (this.endResult?.reason !== 'was-cut') {
       const jumpGlow = this.player.sinceJump < 0.25 ? 'rgba(255,255,255,0.9)' : this.active.speed > 0 ? 'rgba(255,200,0,0.9)' : undefined;
-      drawKite(ctx, this.sx(this.player.x), this.sy(this.player.y), size, this.player.angle, this.cfg.kite, this.playerTail, {
-        alpha: this.player.crashed > 0 ? 0.5 : 1,
-        glow: jumpGlow,
+      drawKite(ctx, this.sx(this.player.x), this.sy(this.player.y), size, this.player.angle, this.cfg.kite, this.screenTail(this.playerTail), {
+        alpha: this.player.crashed > 0 ? 0.5 : this.player.fuel <= 0 ? 0.8 : 1,
+        glow: jumpGlow ?? (this.player.diving > 0 ? 'rgba(150,230,255,0.9)' : undefined),
         shield: this.pf.shield > 0,
+        t: this.t,
+        flutter: 0.3 + Math.abs(this.windNow.y) + (1 - this.player.tension) * 0.5 + (this.player.slack ? 0.8 : 0),
+        fire: this.astraOn > 0,
       });
       if (this.active.magnet > 0) {
         ctx.strokeStyle = 'rgba(255,0,110,0.35)';
@@ -1163,6 +1328,10 @@ export class Game {
     }
   }
 
+  private screenTail(tail: KiteTail) {
+    return tail.pts.map((p) => ({ x: this.sx(p.x), y: this.sy(p.y) }));
+  }
+
   private drawWindStreaks() {
     if (this.cfg.settings.lowPower) return;
     const { ctx, W, H } = this;
@@ -1190,7 +1359,11 @@ export class Game {
       goal: this.cfg.goalCoins,
       timeLeft: Math.max(0, this.timeLeft),
       wind: this.windNow,
-      energy: this.player.energy,
+      fuel: this.player.fuel,
+      astra: this.astra,
+      astraOn: this.astraOn,
+      slack: this.player.slack,
+      diveCooldown: this.player.diveCooldown,
       tension: this.player.tension,
       powers: { ...this.powers },
       active: { ...this.active },

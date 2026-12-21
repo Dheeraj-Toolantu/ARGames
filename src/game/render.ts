@@ -137,17 +137,25 @@ export function drawCloud(ctx: CanvasRenderingContext2D, x: number, y: number, r
   ctx.fill();
 }
 
-export function drawString(ctx: CanvasRenderingContext2D, ax: number, ay: number, kx: number, ky: number, tension: number, color = 'rgba(255,255,255,0.9)', width = 1.5) {
+export function drawString(ctx: CanvasRenderingContext2D, ax: number, ay: number, kx: number, ky: number, tension: number, color = 'rgba(255,255,255,0.9)', width = 1.5, opts: { slack?: boolean; windX?: number; glow?: string } = {}) {
   const mx = (ax + kx) / 2;
   const my = (ay + ky) / 2;
   const len = Math.hypot(kx - ax, ky - ay);
-  const sag = len * 0.18 * (1 - Math.min(1, tension));
+  // A loose line hangs in a deep curve and is blown downwind; a taut one is almost straight.
+  const sag = len * (opts.slack ? 0.3 : 0.18) * (1 - Math.min(1, tension) * (opts.slack ? 0.4 : 1));
+  const drift = (opts.windX ?? 0) * len * 0.25;
+  ctx.save();
+  if (opts.glow) {
+    ctx.shadowColor = opts.glow;
+    ctx.shadowBlur = width * 6;
+  }
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
   ctx.beginPath();
   ctx.moveTo(ax, ay);
-  ctx.quadraticCurveTo(mx + sag * 0.3, my + sag, kx, ky);
+  ctx.quadraticCurveTo(mx + sag * 0.3 + drift, my + sag, kx, ky);
   ctx.stroke();
+  ctx.restore();
 }
 
 export function drawKite(
@@ -158,19 +166,22 @@ export function drawKite(
   angle: number,
   def: Pick<KiteDef, 'colors' | 'tail'>,
   tail: { x: number; y: number }[],
-  opts: { glow?: string; alpha?: number; shield?: boolean } = {},
+  opts: { glow?: string; alpha?: number; shield?: boolean; t?: number; flutter?: number; fire?: boolean } = {},
 ) {
   ctx.save();
   ctx.globalAlpha = opts.alpha ?? 1;
-  // Tail ribbon follows the kite's recent positions.
+  // Tail ribbon (a rope simulated by the engine), tapering towards the end.
   if (tail.length > 1) {
     ctx.strokeStyle = def.tail;
-    ctx.lineWidth = size * 0.07;
     ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(tail[0].x, tail[0].y);
-    for (let i = 1; i < tail.length; i++) ctx.lineTo(tail[i].x, tail[i].y);
-    ctx.stroke();
+    ctx.lineJoin = 'round';
+    for (let i = 1; i < tail.length; i++) {
+      ctx.lineWidth = size * 0.085 * (1 - (i / tail.length) * 0.55);
+      ctx.beginPath();
+      ctx.moveTo(tail[i - 1].x, tail[i - 1].y);
+      ctx.lineTo(tail[i].x, tail[i].y);
+      ctx.stroke();
+    }
     ctx.fillStyle = def.tail;
     for (let i = 3; i < tail.length; i += 4) {
       const p = tail[i];
@@ -189,6 +200,25 @@ export function drawKite(
     ctx.shadowColor = opts.glow;
     ctx.shadowBlur = size * 0.6;
   }
+  if (opts.fire) {
+    // Astra: a ring of fire around the kite.
+    const ft = opts.t ?? 0;
+    const fg = ctx.createRadialGradient(0, 0, size * 0.3, 0, 0, size * 1.5);
+    fg.addColorStop(0, 'rgba(255,200,80,0.55)');
+    fg.addColorStop(0.6, 'rgba(255,90,20,0.3)');
+    fg.addColorStop(1, 'rgba(255,60,0,0)');
+    ctx.fillStyle = fg;
+    ctx.beginPath();
+    for (let i = 0; i <= 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const rr = size * (1.25 + Math.sin(a * 5 + ft * 14) * 0.16);
+      ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+    }
+    ctx.fill();
+  }
+  // The paper sail breathes in the wind: it narrows and bows slightly.
+  const fl = (opts.flutter ?? 0) * Math.sin((opts.t ?? 0) * 17 + x * 0.01);
+  ctx.scale(1 - Math.abs(fl) * 0.08, 1);
   const w = size * 0.62;
   const top = -size * 0.75;
   const bot = size * 0.95;
@@ -217,8 +247,18 @@ export function drawKite(
   ctx.moveTo(0, top);
   ctx.lineTo(0, bot);
   ctx.moveTo(-w, midY);
-  ctx.quadraticCurveTo(0, midY - size * 0.25, w, midY);
+  ctx.quadraticCurveTo(0, midY - size * (0.25 + fl * 0.08), w, midY);
   ctx.stroke();
+  // Bridle (kanni): two threads from the spine meet where the string is tied.
+  if (opts.t != null) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.lineWidth = Math.max(0.8, size * 0.018);
+    ctx.beginPath();
+    ctx.moveTo(0, top * 0.55);
+    ctx.lineTo(size * 0.06, size * 0.2);
+    ctx.lineTo(0, bot * 0.7);
+    ctx.stroke();
+  }
   if (opts.shield) {
     ctx.strokeStyle = 'rgba(120,220,255,0.9)';
     ctx.lineWidth = size * 0.08;
@@ -231,7 +271,7 @@ export function drawKite(
   ctx.restore();
 }
 
-export type ItemType = 'coin' | 'star' | 'gem' | 'shield' | 'speed' | 'magnet';
+export type ItemType = 'coin' | 'star' | 'gem' | 'shield' | 'speed' | 'magnet' | 'fuel';
 
 export function drawItem(ctx: CanvasRenderingContext2D, type: ItemType, x: number, y: number, r: number, t: number, alpha = 1) {
   ctx.save();
@@ -254,6 +294,33 @@ export function drawItem(ctx: CanvasRenderingContext2D, type: ItemType, x: numbe
     starPath(ctx, 0, 0, r * 0.5, r * 0.22);
     ctx.fillStyle = '#fff3b0';
     ctx.fill();
+  } else if (type === 'fuel') {
+    // Air fuel: a swirling ball of wind.
+    const pulse = 1 + Math.sin(t * 4) * 0.07;
+    ctx.scale(pulse, pulse);
+    ctx.shadowColor = '#2fa8ff';
+    ctx.shadowBlur = r * 1.2;
+    const g = ctx.createRadialGradient(-r * 0.25, -r * 0.25, r * 0.1, 0, 0, r);
+    g.addColorStop(0, '#e9fbff');
+    g.addColorStop(0.5, '#3fb6ff');
+    g.addColorStop(1, '#1563d6');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#0b3d91';
+    ctx.lineWidth = Math.max(1.5, r * 0.1);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = Math.max(1.5, r * 0.13);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const a0 = t * 4 + (i * Math.PI * 2) / 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * (0.45 + i * 0.18), a0, a0 + 2.1);
+      ctx.stroke();
+    }
   } else if (type === 'star') {
     ctx.rotate(Math.sin(t * 2) * 0.2);
     ctx.shadowColor = '#ffe066';

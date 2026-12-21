@@ -7,6 +7,9 @@ export interface Settings {
   motionLook: boolean;
   lowPower: boolean;
   sensitivity: number;
+  /** On-screen controls: button size (0.8..1.3) and opacity (0.4..1). */
+  padSize: number;
+  padOpacity: number;
   /** Opt-in: share a rough location so nearby players can see and challenge you. */
   showNearby: boolean;
 }
@@ -97,6 +100,8 @@ export const defaultSave = (): SaveData => ({
     motionLook: true,
     lowPower: false,
     sensitivity: 1,
+    padSize: 1,
+    padOpacity: 0.9,
     showNearby: false,
   },
   history: [],

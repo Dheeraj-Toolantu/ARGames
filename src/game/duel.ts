@@ -32,8 +32,12 @@ export interface Fighter {
   /** Seconds until CUT can be used again. */
   cutCooldown: number;
   stringControl: number;
-  /** Speed power-up multiplier. */
+  /** Speed power-up / Astra multiplier. */
   speedMod: number;
+  /** Line let out (Dheel): this kite can't saw, and takes far less saw damage. */
+  slack: boolean;
+  /** Seconds of a dive: CUT bursts miss and saw damage is halved. */
+  evade: number;
 }
 
 export const newFighter = (stringControl: number): Fighter => ({
@@ -42,21 +46,26 @@ export const newFighter = (stringControl: number): Fighter => ({
   cutCooldown: 0,
   stringControl,
   speedMod: 1,
+  slack: false,
+  evade: 0,
 });
+
+/** How much saw damage gets through a defender's Dheel / dive. */
+const guard = (d: Fighter) => (d.slack ? 0.35 : 1) * (d.evade > 0 ? 0.5 : 1);
 
 export const CUT_COOLDOWN = 1.1;
 
 /** Damage per second dealt by an attacker sawing at the defender's string. */
 export function sawRate(attackerSpeed: number, attacker: Fighter, defender: Fighter): number {
-  if (defender.shield > 0) return 0;
+  if (defender.shield > 0 || attacker.slack) return 0;
   const power = 0.6 + 0.8 * attacker.stringControl;
   const resist = 0.7 + 0.6 * defender.stringControl;
-  return (22 * Math.min(attackerSpeed, 2.5) * power * attacker.speedMod) / resist;
+  return ((22 * Math.min(attackerSpeed, 2.5) * power * attacker.speedMod) / resist) * guard(defender);
 }
 
 /** Damage from a CUT burst (only lands while strings are crossed). */
 export function cutBurst(attacker: Fighter, defender: Fighter): number {
-  if (defender.shield > 0) return 0;
+  if (defender.shield > 0 || defender.evade > 0) return 0;
   return 16 * (0.6 + 0.8 * attacker.stringControl) * attacker.speedMod / (0.7 + 0.6 * defender.stringControl);
 }
 
@@ -86,6 +95,8 @@ export function duelTick(a: Fighter, b: Fighter, inp: DuelTickInput, dt: number)
   b.shield = Math.max(0, b.shield - dt);
   a.cutCooldown = Math.max(0, a.cutCooldown - dt);
   b.cutCooldown = Math.max(0, b.cutCooldown - dt);
+  a.evade = Math.max(0, a.evade - dt);
+  b.evade = Math.max(0, b.evade - dt);
 
   if (inp.crossing) {
     // Whoever pulls faster saws harder.
@@ -96,14 +107,14 @@ export function duelTick(a: Fighter, b: Fighter, inp: DuelTickInput, dt: number)
     a.cutCooldown = CUT_COOLDOWN;
     if (inp.crossing) {
       res.bDamage += cutBurst(a, b);
-      res.aCutLanded = b.shield <= 0;
+      res.aCutLanded = b.shield <= 0 && b.evade <= 0;
     }
   }
   if (inp.bCut && b.cutCooldown <= 0) {
     b.cutCooldown = CUT_COOLDOWN;
     if (inp.crossing) {
       res.aDamage += cutBurst(b, a);
-      res.bCutLanded = a.shield <= 0;
+      res.bCutLanded = a.shield <= 0 && a.evade <= 0;
     }
   }
   a.hp = Math.max(0, a.hp - res.aDamage);

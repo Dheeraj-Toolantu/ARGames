@@ -24,32 +24,47 @@ export interface KiteBody {
   y: number;
   vx: number;
   vy: number;
-  /** Visual tilt in radians. */
+  /** Visual tilt in radians (follows the nose, plus wobble). */
   angle: number;
-  /** Maximum string length. */
+  /** Where the kite's nose points, radians from straight up (positive = right). */
+  heading: number;
+  /** Current string length (grows while the line is let out with Dheel). */
   lineLen: number;
+  /** Normal string length. */
+  baseLen: number;
   /** 0..1, how taut the string is. */
   tension: number;
-  /** Boost energy 0..1. */
-  energy: number;
+  /** Air fuel 0..1. Flying burns it; pulling, tugging and diving burn more. */
+  fuel: number;
   /** Seconds left in the "crashed" state (> 0 means grounded). */
   crashed: number;
-  /** Cooldown before the next fingertip jump is accepted. */
+  /** Cooldown before the next tug is accepted. */
   jumpCooldown: number;
-  /** Seconds since the last jump; drives the jump flash effect. */
+  /** Seconds since the last tug; drives the flash effect. */
   sinceJump: number;
+  /** Seconds left in a dive (the kite is hard to hit). */
+  diving: number;
+  diveCooldown: number;
+  /** True while the line is let out (Dheel). */
+  slack: boolean;
+  /** True while pulling with fuel left (Pull / khench). */
+  pulling: boolean;
 }
 
 export interface Control {
   /** Target point the finger/hand is pointing at (world units) or null. */
   target: { x: number; y: number } | null;
-  /** Keyboard / on-screen steering, -1..1 on each axis. */
+  /** Joystick / keyboard steering, -1..1 on each axis. */
   steerX: number;
   steerY: number;
-  /** Fingertip flick / tap: make the kite jump upward this frame. */
+  /** Tug: a quick upward jerk on the string this frame. */
   jump: boolean;
-  /** Hold to burn boost energy. */
+  /** Hold to pull the string in hard (khench): faster, saws harder, burns fuel. */
   boost: boolean;
+  /** Hold to let the line out (dheel): the kite drifts back and is hard to saw. */
+  dheel?: boolean;
+  /** Dive in the steering direction this frame. */
+  dive?: boolean;
 }
 
 export interface StepMods {
@@ -64,6 +79,9 @@ export const GROUND_Y = 0.05;
 /** Top of the flight zone; keeps the whole kite on screen. */
 export const CEILING_Y = 0.93;
 
+/** Air fuel costs. A full tank lasts about 55 s of calm flying. */
+export const FUEL = { idle: 1 / 55, pull: 1 / 9, tug: 0.04, dive: 0.06, relaunch: 0.35 };
+
 export function newKite(anchor: { x: number; y: number }, lineLen = 1.2): KiteBody {
   return {
     x: anchor.x,
@@ -71,18 +89,41 @@ export function newKite(anchor: { x: number; y: number }, lineLen = 1.2): KiteBo
     vx: 0,
     vy: 0.6,
     angle: 0,
+    heading: 0,
     lineLen,
+    baseLen: lineLen,
     tension: 0,
-    energy: 1,
+    fuel: 1,
     crashed: 0,
     jumpCooldown: 0,
     sinceJump: 9,
+    diving: 0,
+    diveCooldown: 0,
+    slack: false,
+    pulling: false,
   };
 }
 
-export const emptyControl = (): Control => ({ target: null, steerX: 0, steerY: 0, jump: false, boost: false });
+export const emptyControl = (): Control => ({ target: null, steerX: 0, steerY: 0, jump: false, boost: false, dheel: false, dive: false });
 
-/** Advance one kite by dt seconds. Returns events that happened this step. */
+/** Shortest signed difference between two angles. */
+export function angleDiff(a: number, b: number): number {
+  let d = (a - b) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+/**
+ * Advance one kite by dt seconds. Returns events that happened this step.
+ *
+ * Flight model: like a real fighter kite (patang), the kite flies where its nose
+ * points. Steering turns the nose (at a rate set by agility), and part of the push
+ * follows the nose, so turns become swooping arcs instead of instant slides. Wind
+ * gives lift and drifts the kite downwind; pulling the string in (khench) adds speed,
+ * letting it out (dheel) lets the kite fall back on a slack line. Without air fuel
+ * the kite loses lift and slowly sinks.
+ */
 export function stepKite(
   b: KiteBody,
   s: KiteStats,
@@ -92,39 +133,55 @@ export function stepKite(
   dt: number,
   mods: StepMods = { speed: 1, sensitivity: 1 },
   bounds: { ground: number; ceiling: number; left?: number; right?: number } = { ground: GROUND_Y, ceiling: CEILING_Y },
-): { jumped: boolean; crashed: boolean } {
-  const ev = { jumped: false, crashed: false };
+): { jumped: boolean; crashed: boolean; dived: boolean; emptied: boolean } {
+  const ev = { jumped: false, crashed: false, dived: false, emptied: false };
   b.jumpCooldown = Math.max(0, b.jumpCooldown - dt);
+  b.diveCooldown = Math.max(0, b.diveCooldown - dt);
+  b.diving = Math.max(0, b.diving - dt);
   b.sinceJump += dt;
 
   if (b.crashed > 0) {
     b.crashed -= dt;
+    b.slack = false;
+    b.pulling = false;
     if (b.crashed <= 0) {
-      // Relaunch from the player's hand.
+      // Relaunch from the player's hand with a little emergency fuel.
       b.x = anchor.x;
       b.y = anchor.y + 0.4;
       b.vx = 0;
       b.vy = 0.8;
+      b.heading = 0;
+      b.lineLen = b.baseLen;
       b.crashed = 0;
+      b.fuel = Math.max(b.fuel, FUEL.relaunch);
     }
-    b.energy = Math.min(1, b.energy + dt * 0.2);
     return ev;
   }
 
+  const hadFuel = b.fuel > 0;
+  const fuelK = hadFuel ? 1 : 0.62;
   let ax = 0;
   let ay = -GRAVITY;
 
   // Lift: kites climb when wind flows over them; stronger wind = more lift.
   const windMag = Math.hypot(wind.x, wind.y);
-  ay += (0.78 + 0.3 * s.lift) * (1 + windMag * 0.35);
+  ay += (0.78 + 0.3 * s.lift) * (1 + windMag * 0.35) * fuelK;
 
   // Wind pushes the kite sideways; turbulence shakes unstable kites more.
   ax += wind.x * 0.9;
   ay += wind.y * (1.3 - s.stability);
 
-  // Steering.
-  const boosting = c.boost && b.energy > 0.02;
-  const steerK = (4.5 + 4 * s.agility) * mods.speed * mods.sensitivity * (boosting ? 1.8 : 1);
+  // Line control: let out (dheel) or reel back in.
+  b.slack = !!c.dheel;
+  if (b.slack) b.lineLen = Math.min(b.baseLen + 0.28, b.lineLen + dt * 0.5);
+  else b.lineLen = Math.max(b.baseLen, b.lineLen - dt * 0.35);
+
+  // Steering intent, from the finger/hand target or the joystick.
+  const pulling = c.boost && hadFuel && !b.slack;
+  b.pulling = pulling;
+  const steerK = (4.5 + 4 * s.agility) * mods.speed * mods.sensitivity * (pulling ? 1.6 : 1) * (b.slack ? 0.45 : 1);
+  let sx = 0;
+  let sy = 0;
   if (c.target) {
     let dx = c.target.x - b.x;
     let dy = c.target.y - b.y;
@@ -134,22 +191,67 @@ export function stepKite(
       dx = (dx / d) * maxPull;
       dy = (dy / d) * maxPull;
     }
-    ax += dx * steerK;
-    ay += dy * steerK;
+    sx += dx;
+    sy += dy;
   }
-  ax += c.steerX * steerK * 0.55;
-  ay += c.steerY * steerK * 0.55;
+  sx += c.steerX * 0.55;
+  sy += c.steerY * 0.55;
+  const sMag = Math.hypot(sx, sy);
 
-  if (boosting) b.energy = Math.max(0, b.energy - dt * 0.45);
-  else b.energy = Math.min(1, b.energy + dt * 0.12);
+  // The nose turns toward the steering direction; with no input it weathervanes
+  // upright, leaning a little downwind.
+  const want = sMag > 0.02 ? Math.atan2(sx, sy) : clamp(wind.x * 0.5, -0.5, 0.5);
+  const turn = (2.4 + 3.2 * s.agility) * mods.speed * (b.slack ? 1.7 : 1) * dt;
+  b.heading += clamp(angleDiff(want, b.heading), -turn, turn);
+  // Fighter kites are twitchy: turbulence knocks the nose about, stable kites less.
+  b.heading += wind.y * (1.25 - s.stability) * dt * 3;
+  b.heading = angleDiff(b.heading, 0);
 
-  // Fingertip jump: an instant upward tug on the string.
+  // Half of the steering push is direct, half follows the nose.
+  const hx = Math.sin(b.heading);
+  const hy = Math.cos(b.heading);
+  const along = Math.max(0, sx * hx + sy * hy);
+  ax += sx * steerK * 0.5 + hx * along * steerK * 0.55;
+  ay += sy * steerK * 0.5 + hy * along * steerK * 0.55;
+  if (pulling) {
+    // Pulling the string in drives the kite hard along its nose.
+    ax += hx * 1.6 * mods.speed;
+    ay += hy * 1.6 * mods.speed;
+  }
+  if (b.slack) {
+    // On a loose line the kite drifts downwind and sinks.
+    ax += wind.x * 1.1;
+    ay -= 0.35;
+  }
+
+  // Air fuel.
+  b.fuel -= dt * (FUEL.idle + (pulling ? FUEL.pull : 0));
+
+  // Tug: an instant upward jerk on the string.
   if (c.jump && b.jumpCooldown <= 0) {
-    b.vy = Math.max(b.vy, 0) + 0.85 + 0.35 * s.lift;
+    const k = hadFuel ? 1 : 0.35;
+    b.vy = Math.max(b.vy, 0) + (0.85 + 0.35 * s.lift) * k;
+    b.heading *= 0.5;
     b.jumpCooldown = 0.22;
     b.sinceJump = 0;
+    if (hadFuel) b.fuel -= FUEL.tug;
     ev.jumped = true;
   }
+
+  // Dive: a fast swoop along the steering direction (or the nose).
+  if (c.dive && b.diveCooldown <= 0 && hadFuel) {
+    const dxn = sMag > 0.02 ? sx / sMag : hx;
+    const dyn = sMag > 0.02 ? sy / sMag : hy;
+    b.vx += dxn * 1.5;
+    b.vy += dyn * 1.5;
+    b.heading = Math.atan2(dxn, dyn);
+    b.diving = 0.4;
+    b.diveCooldown = 1.2;
+    b.fuel -= FUEL.dive;
+    ev.dived = true;
+  }
+  if (hadFuel && b.fuel <= 0) ev.emptied = true;
+  b.fuel = clamp(b.fuel, 0, 1);
 
   b.vx += ax * dt;
   b.vy += ay * dt;
@@ -205,10 +307,13 @@ export function stepKite(
     b.vy = 0;
     b.crashed = 1.1;
     ev.crashed = true;
+    b.diving = 0;
   }
 
-  const wobble = wind.y * (1 - s.stability) * 0.6;
-  b.angle += (clamp(b.vx * 0.35 + wobble, -0.7, 0.7) - b.angle) * Math.min(1, dt * 8);
+  // The kite body follows its nose, with a flutter that grows in gusts and on a slack line.
+  const wobble = wind.y * (1 - s.stability) * 0.6 + (b.slack ? Math.sin(b.sinceJump * 9 + b.x * 30) * 0.25 : 0);
+  const look = clamp(b.heading, -2.4, 2.4) * 0.9 + wobble;
+  b.angle += angleDiff(look, b.angle) * Math.min(1, dt * 9);
   return ev;
 }
 

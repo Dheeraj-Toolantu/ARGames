@@ -360,3 +360,42 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
 .nb-list { width: 100%; display: grid; gap: 8px; max-height: 45vh; overflow: auto; text-align: left; }
 .nb-row { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 14px; background: rgba(255, 255, 255, 0.07); }
 .nb-av { font-size: 28px; }
+
+/* ---------- Yodhha-style pad: floating stick (left) + button cluster (right) ---------- */
+.round.sm { width: 40px; height: 40px; font-size: 15px; flex: none; }
+.pad { position: absolute; inset: 0; pointer-events: none; opacity: var(--op, 0.9); z-index: 2; }
+.pad .stick-zone { position: absolute; left: 0; top: 34%; bottom: 0; width: 42%; pointer-events: auto; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.pad .stick { position: fixed; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.35); background: radial-gradient(circle, rgba(255, 255, 255, 0.08), rgba(0, 0, 0, 0.28)); left: calc(96px + env(safe-area-inset-left)); top: calc(100% - 110px - var(--safe-bot)); pointer-events: none; transition: opacity 0.2s; opacity: 0.55; }
+.pad .stick.on { opacity: 1; }
+.pad .knob { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff7cf, #ffcc1a 50%, #c46a00); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.6); }
+.pad .stick-tip { position: absolute; left: 50%; top: 100%; transform: translate(-50%, 6px); font-size: 11px; font-weight: 800; color: rgba(255, 255, 255, 0.8); text-shadow: 0 1px 2px #000; white-space: nowrap; }
+.pad .stick.on .stick-tip { display: none; }
+.tb { position: absolute; pointer-events: auto; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.45); background: radial-gradient(circle at 40% 35%, rgba(255, 255, 255, 0.24), rgba(10, 10, 40, 0.55)); display: grid; place-items: center; align-content: center; font-size: calc(12px * var(--bs)); font-weight: 800; line-height: 1.05; text-align: center; color: #fff; text-shadow: 0 1px 2px #000; padding: 0; width: calc(var(--s) * var(--bs)); height: calc(var(--s) * var(--bs)); right: calc(var(--r) * var(--bs) + max(12px, env(safe-area-inset-right))); bottom: calc(var(--b) * var(--bs) + max(12px, var(--safe-bot))); }
+.tb.down { background: radial-gradient(circle, rgba(255, 200, 120, 0.6), rgba(255, 138, 31, 0.4)); transform: scale(0.93); }
+.tb[data-act='pull'] { border-color: #ffcc1a; font-size: calc(14px * var(--bs)); }
+.tb[data-act='pull'].empty { opacity: 0.45; filter: grayscale(0.7); }
+.tb[data-act='cut'] { border-color: #ff5b5b; background: radial-gradient(circle at 40% 35%, rgba(255, 120, 120, 0.45), rgba(120, 10, 10, 0.6)); }
+#cut.idle { opacity: 0.55; }
+#cut.hot { box-shadow: 0 0 0 4px rgba(255, 80, 80, 0.45), 0 0 18px #ff5b5b; animation: pulse 0.5s infinite alternate; }
+.tb[data-act='dheel'] { border-color: #9fd8ff; }
+.tb[data-act='dheel'].on { box-shadow: 0 0 14px #9fd8ff; }
+.tb[data-act='tug'] { border-color: #b8ffb0; }
+.tb[data-act='dive'] { border-color: #7fdcff; }
+.tb[data-act='dive'].cool { opacity: 0.5; }
+.power-tb { border-color: #7affea; }
+.power-tb b { font-size: calc(18px * var(--bs)); line-height: 1; }
+.power-tb em { font-style: normal; font-size: calc(9px * var(--bs)); }
+.power-tb span { font-size: calc(9px * var(--bs)); opacity: 0.85; }
+.power-tb.active { box-shadow: 0 0 14px #7affea; }
+.power-tb[disabled] { opacity: 0.4; }
+#astra { border-color: #ffb347; background: conic-gradient(rgba(255, 140, 30, 0.75) var(--fill, 0%), rgba(10, 10, 40, 0.55) 0); }
+#astra.ready { border-color: #fff; box-shadow: 0 0 20px #ffb347; animation: pulse 0.5s infinite alternate; }
+#astra.on { box-shadow: 0 0 22px #ff6a00; }
+.meter.sky i { background: linear-gradient(90deg, #4cc9f0, #b5f0ff); }
+.pill.fuel.low { animation: pulse 0.45s infinite alternate; box-shadow: 0 0 0 2px #ff5b5b; }
+.hud .hint { z-index: 3; bottom: auto; top: calc(150px + var(--safe-top)); }
+.hud.duel .hint { top: calc(196px + var(--safe-top)); }
+/* The pad owns the bottom of the screen: the coin goal moves up under the HUD pills. */
+.hud .goal { bottom: auto; top: calc(56px + var(--safe-top)); left: auto; right: 10px; transform: none; width: min(44vw, 190px); padding: 8px 10px; }
+.hud .goal .small { font-size: 12px; }
+.hud .hand-cam { top: auto; bottom: calc(272px + var(--safe-bot)); }
