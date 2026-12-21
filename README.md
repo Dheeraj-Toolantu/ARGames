@@ -85,7 +85,7 @@ npm run build      # type-check + production build into dist/
 
 ## Deploy
 
-`.github/workflows/pages.yml` tests, builds and publishes to GitHub Pages on every push to `main`. In the repo, go to **Settings → Pages → Source: GitHub Actions**, then open the Pages URL on your phone.
+`.github/workflows/pages.yml` tests, builds and publishes to GitHub Pages on every push to `main` (and to the current development branch). In the repo, go to **Settings → Pages → Source: GitHub Actions**, then open the Pages URL on your phone.
 
 ## Not in this MVP yet (needs a backend or native app)
 
