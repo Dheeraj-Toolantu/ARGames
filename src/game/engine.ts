@@ -1,0 +1,984 @@
+import type { BotDef, KiteDef, LevelDef } from '../data';
+import { kiteById } from '../data';
+import type { Settings } from '../storage';
+import { SceneAnalyzer, isSkyAt, type SceneResult } from '../ar/scene';
+import { drawCover } from '../ar/camera';
+import type { HandTracker } from '../input/hand';
+import { sfx, buzz } from '../audio';
+import { makeRng, clamp } from './rng';
+import { Wind, type WindSample } from './wind';
+import { emptyControl, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, type Control, type KiteBody } from './physics';
+import { duelTick, newFighter, segmentIntersection, type Fighter, type Pt } from './duel';
+import { drawGround2D, drawItem, drawKite, drawSky2D, drawString, makeBackdrop, type Backdrop, type ItemType } from './render';
+
+export interface GameConfig {
+  level: LevelDef;
+  mode: 'ar' | '2d';
+  kite: KiteDef;
+  bot: BotDef | null;
+  seed: number;
+  settings: Settings;
+  /** Live camera feed used as the AR background. */
+  video: HTMLVideoElement | null;
+  /** Feed used for fingertip tracking (rear camera in AR, front camera in 2D). */
+  handVideo: HTMLVideoElement | null;
+  handMirror: boolean;
+  hand: HandTracker | null;
+  goalCoins: number;
+  duration: number;
+  /** Start-of-match power-ups. */
+  startPowers?: Partial<Record<PowerType, number>>;
+}
+
+export type PowerType = 'shield' | 'speed' | 'magnet';
+
+export interface GameResult {
+  score: number;
+  coins: number;
+  stars: number;
+  gems: number;
+  won: boolean;
+  timeLeft: number;
+  duration: number;
+  reason: 'goal' | 'timeout' | 'cut' | 'was-cut' | 'quit';
+  hpLeft: number;
+}
+
+export interface Hud {
+  score: number;
+  coins: number;
+  goal: number;
+  timeLeft: number;
+  wind: WindSample;
+  energy: number;
+  tension: number;
+  powers: Record<PowerType, number>;
+  active: Record<PowerType, number>;
+  playerHp: number;
+  botHp: number;
+  crossing: boolean;
+  countdown: number;
+  scene: SceneResult | null;
+  lowSky: boolean;
+  paused: boolean;
+  handSeen: boolean;
+  cutReady: boolean;
+}
+
+interface Item {
+  type: ItemType;
+  x: number;
+  y: number;
+  r: number;
+  age: number;
+  life: number;
+  phase: number;
+}
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  max: number;
+  color: string;
+  size: number;
+  text?: string;
+}
+
+interface FreeKite {
+  body: KiteBody;
+  def: KiteDef;
+  spin: number;
+  t: number;
+}
+
+const DT = 1 / 60;
+const KITE_RADIUS = 0.055;
+
+export class Game {
+  private ctx: CanvasRenderingContext2D;
+  private W = 1;
+  private H = 1;
+  private dpr = 1;
+  private aspect = 1;
+  private raf = 0;
+  private last = 0;
+  private acc = 0;
+  private rng: () => number;
+  private wind: Wind;
+  private windNow: WindSample = { x: 0, y: 0, kmh: 0 };
+  private bd: Backdrop;
+  private t = 0;
+
+  // Camera "look" offset from the gyroscope (world units).
+  private cx = 0;
+  private cy = 0;
+  private lookTarget = { x: 0, y: 0 };
+  private orientBase: { a: number; b: number } | null = null;
+
+  private player: KiteBody;
+  private playerTail: Pt[] = [];
+  private bot: KiteBody | null = null;
+  private botTail: Pt[] = [];
+  private botDef: KiteDef | null = null;
+  private pf: Fighter;
+  private bf: Fighter | null = null;
+  private botBrain = { side: 1, flipIn: 2, aim: { x: 0, y: 0 }, shieldUsed: false, cutDelay: 0 };
+  private free: FreeKite[] = [];
+  private crossPt: Pt | null = null;
+
+  private items: Item[] = [];
+  private spawnIn = 1;
+  private particles: Particle[] = [];
+
+  private ctrl: Control = emptyControl();
+  private keys = new Set<string>();
+  private pointer: { id: number; x: number; y: number; hist: { y: number; t: number }[]; downT: number; downX: number; downY: number } | null = null;
+  private jumpQueued = false;
+  private cutQueued = false;
+  private boostHeld = false;
+
+  private score = 0;
+  private coins = 0;
+  private starsGot = 0;
+  private gems = 0;
+  private timeLeft: number;
+  private countdown = 3;
+  private paused = false;
+  private ended = false;
+  private endTimer = -1;
+  private endResult: GameResult | null = null;
+  private powers: Record<PowerType, number> = { shield: 0, speed: 0, magnet: 0 };
+  private active: Record<PowerType, number> = { shield: 0, speed: 0, magnet: 0 };
+
+  private analyzer = new SceneAnalyzer();
+  private scene: SceneResult | null = null;
+  private sceneCanvas = document.createElement('canvas');
+  private maskCanvas = document.createElement('canvas');
+  private fgCanvas = document.createElement('canvas');
+  private sceneTimer = 0;
+  private lowSkyFor = 0;
+  private handTimer = 0;
+  private hudTimer = 0;
+
+  onHud: (h: Hud) => void = () => {};
+  onEnd: (r: GameResult) => void = () => {};
+  onToast: (msg: string) => void = () => {};
+
+  constructor(private canvas: HTMLCanvasElement, private cfg: GameConfig) {
+    this.ctx = canvas.getContext('2d')!;
+    this.rng = makeRng(cfg.seed);
+    this.wind = new Wind(cfg.level.wind, cfg.seed);
+    this.bd = makeBackdrop(cfg.seed + cfg.level.id);
+    this.timeLeft = cfg.duration;
+    this.resize();
+    this.player = newKite(this.playerAnchor(), 1.15);
+    this.pf = newFighter(cfg.kite.stringControl);
+    if (cfg.bot) {
+      this.botDef = kiteById(cfg.bot.kite);
+      this.bot = newKite(this.botAnchor(), 1.15);
+      this.bot.x += 0.1;
+      this.bf = newFighter(this.botDef.stringControl);
+    }
+    for (const [k, v] of Object.entries(cfg.startPowers ?? {})) this.powers[k as PowerType] = v ?? 0;
+    this.bind();
+  }
+
+  // ---------- lifecycle ----------
+
+  start() {
+    this.last = performance.now();
+    const loop = (now: number) => {
+      this.raf = requestAnimationFrame(loop);
+      const elapsed = Math.min(0.1, (now - this.last) / 1000);
+      this.last = now;
+      this.frame(now, elapsed);
+    };
+    this.raf = requestAnimationFrame(loop);
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf);
+    this.unbind();
+  }
+
+  setPaused(p: boolean) {
+    if (this.ended) return;
+    this.paused = p;
+    this.emitHud();
+  }
+
+  isPaused() {
+    return this.paused;
+  }
+
+  quit() {
+    this.finish(false, 'quit', 0);
+  }
+
+  // ---------- input ----------
+
+  private onResize = () => this.resize();
+  private onKeyDown = (e: KeyboardEvent) => {
+    this.keys.add(e.key.toLowerCase());
+    if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'w') this.jumpQueued = true;
+    if (e.key.toLowerCase() === 'c') this.cutQueued = true;
+    if (e.key === '1') this.usePower('shield');
+    if (e.key === '2') this.usePower('speed');
+    if (e.key === '3') this.usePower('magnet');
+    if (e.key === 'Escape' || e.key.toLowerCase() === 'p') this.setPaused(!this.paused);
+    if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.preventDefault();
+  };
+  private onKeyUp = (e: KeyboardEvent) => this.keys.delete(e.key.toLowerCase());
+  private onPointerDown = (e: PointerEvent) => {
+    if (this.pointer) return;
+    this.canvas.setPointerCapture?.(e.pointerId);
+    const now = performance.now();
+    this.pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, hist: [{ y: e.clientY, t: now }], downT: now, downX: e.clientX, downY: e.clientY };
+  };
+  private onPointerMove = (e: PointerEvent) => {
+    const p = this.pointer;
+    if (!p || p.id !== e.pointerId) return;
+    const now = performance.now();
+    p.x = e.clientX;
+    p.y = e.clientY;
+    p.hist.push({ y: e.clientY, t: now });
+    while (p.hist.length > 2 && now - p.hist[0].t > 90) p.hist.shift();
+    // Flick up = jump.
+    const dtMs = now - p.hist[0].t;
+    if (dtMs > 10) {
+      const vy = (p.hist[0].y - e.clientY) / dtMs; // px/ms, positive = up
+      if (vy * 1000 > this.H / this.dpr * 1.6) {
+        this.jumpQueued = true;
+        p.hist = [{ y: e.clientY, t: now }];
+      }
+    }
+  };
+  private onPointerUp = (e: PointerEvent) => {
+    const p = this.pointer;
+    if (!p || p.id !== e.pointerId) return;
+    const ms = performance.now() - p.downT;
+    const quick = ms < 220 && Math.hypot(e.clientX - p.downX, e.clientY - p.downY) < 14;
+    // Tap = jump; a short upward swipe = jump too.
+    const swipeUp = ms < 350 && p.downY - e.clientY > (this.H / this.dpr) * 0.08;
+    if (quick || swipeUp) this.jumpQueued = true;
+    this.pointer = null;
+  };
+  private onOrient = (e: DeviceOrientationEvent) => {
+    if (!this.cfg.settings.motionLook || this.cfg.mode !== 'ar' || e.alpha == null || e.beta == null) return;
+    if (!this.orientBase) this.orientBase = { a: e.alpha, b: e.beta };
+    let da = this.orientBase.a - e.alpha;
+    if (da > 180) da -= 360;
+    if (da < -180) da += 360;
+    const db = e.beta - this.orientBase.b;
+    // ~60° horizontal field of view across the screen width.
+    this.lookTarget.x = (da / 60) * this.aspect;
+    this.lookTarget.y = clamp(db / 50, -0.15, 0.35);
+  };
+  private onVisibility = () => {
+    if (document.hidden) this.setPaused(true);
+  };
+
+  private bind() {
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('deviceorientation', this.onOrient);
+    document.addEventListener('visibilitychange', this.onVisibility);
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    this.canvas.addEventListener('pointermove', this.onPointerMove);
+    this.canvas.addEventListener('pointerup', this.onPointerUp);
+    this.canvas.addEventListener('pointercancel', this.onPointerUp);
+  }
+
+  private unbind() {
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('deviceorientation', this.onOrient);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+  }
+
+  /** On-screen buttons. */
+  jump() {
+    this.jumpQueued = true;
+  }
+  cut() {
+    this.cutQueued = true;
+  }
+  setBoost(on: boolean) {
+    this.boostHeld = on;
+  }
+  usePower(p: PowerType) {
+    if (this.paused || this.ended || this.countdown > 0 || this.powers[p] <= 0 || this.active[p] > 0) return;
+    this.powers[p]--;
+    this.active[p] = p === 'shield' ? 3.5 : p === 'speed' ? 6 : 8;
+    if (p === 'shield') this.pf.shield = 3.5;
+    sfx.power();
+    buzz(30, this.cfg.settings.vibration);
+    this.emitHud();
+  }
+
+  // ---------- coordinates ----------
+
+  private resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    this.dpr = this.cfg.settings.lowPower ? 1 : Math.min(2, window.devicePixelRatio || 1);
+    this.W = Math.max(1, Math.round(rect.width * this.dpr));
+    this.H = Math.max(1, Math.round(rect.height * this.dpr));
+    this.canvas.width = this.W;
+    this.canvas.height = this.H;
+    this.aspect = this.W / this.H;
+    const sw = 72;
+    this.sceneCanvas.width = sw;
+    this.sceneCanvas.height = Math.max(24, Math.round(sw / this.aspect));
+    this.maskCanvas.width = this.sceneCanvas.width;
+    this.maskCanvas.height = this.sceneCanvas.height;
+    this.fgCanvas.width = Math.round(this.W / 2);
+    this.fgCanvas.height = Math.round(this.H / 2);
+  }
+
+  private sx(x: number) {
+    return (x - this.cx) * this.H;
+  }
+  private sy(y: number) {
+    return this.H - (y - this.cy) * this.H;
+  }
+  /** Client (CSS px) → world. */
+  private clientToWorld(clientX: number, clientY: number): Pt {
+    const r = this.canvas.getBoundingClientRect();
+    const u = (clientX - r.left) / r.width;
+    const v = (clientY - r.top) / r.height;
+    return { x: this.cx + u * this.aspect, y: this.cy + (1 - v) };
+  }
+
+  private playerAnchor(): Pt {
+    const frac = this.cfg.bot ? 0.32 : 0.5;
+    return { x: this.cx + this.aspect * frac, y: this.cy - 0.06 };
+  }
+  private botAnchor(): Pt {
+    return { x: this.cx + this.aspect * 0.78, y: this.cy - 0.06 };
+  }
+  private bounds() {
+    return { ground: this.cy + GROUND_Y, ceiling: this.cy + CEILING_Y, left: this.cx + 0.04, right: this.cx + this.aspect - 0.04 };
+  }
+
+  // ---------- main loop ----------
+
+  private frame(now: number, elapsed: number) {
+    // Camera look easing (AR + gyro).
+    this.cx += (this.lookTarget.x - this.cx) * Math.min(1, elapsed * 8);
+    this.cy += (this.lookTarget.y - this.cy) * Math.min(1, elapsed * 8);
+
+    if (this.cfg.mode === 'ar' && this.cfg.video) {
+      this.sceneTimer -= elapsed;
+      if (this.sceneTimer <= 0) {
+        this.sceneTimer = this.cfg.settings.lowPower ? 0.3 : 0.15;
+        this.runScene();
+      }
+    }
+    if (this.cfg.hand && this.cfg.handVideo) {
+      this.handTimer -= elapsed;
+      if (this.handTimer <= 0) {
+        this.handTimer = this.cfg.settings.lowPower ? 0.08 : 0.045;
+        try {
+          this.cfg.hand.update(this.cfg.handVideo, this.cfg.handMirror, now);
+        } catch {
+          /* model hiccup: ignore this frame */
+        }
+      }
+    }
+
+    if (!this.paused) {
+      this.acc += elapsed;
+      let steps = 0;
+      while (this.acc >= DT && steps < 6) {
+        this.update(DT);
+        this.acc -= DT;
+        steps++;
+      }
+    }
+    this.render();
+    this.hudTimer -= elapsed;
+    if (this.hudTimer <= 0) {
+      this.hudTimer = 0.1;
+      this.emitHud();
+    }
+  }
+
+  private runScene() {
+    const v = this.cfg.video!;
+    if (v.readyState < 2) return;
+    const sctx = this.sceneCanvas.getContext('2d', { willReadFrequently: true })!;
+    drawCover(sctx, v, this.sceneCanvas.width, this.sceneCanvas.height);
+    const img = sctx.getImageData(0, 0, this.sceneCanvas.width, this.sceneCanvas.height);
+    this.scene = this.analyzer.analyze(img);
+    // Occlusion mask: opaque where the camera sees non-sky (trees, buildings).
+    const mctx = this.maskCanvas.getContext('2d')!;
+    const m = mctx.createImageData(this.maskCanvas.width, this.maskCanvas.height);
+    const p = this.scene.skyProb;
+    for (let i = 0; i < p.length; i++) {
+      m.data[i * 4 + 3] = Math.round(clamp((0.62 - p[i]) * 4, 0, 1) * 255);
+    }
+    mctx.putImageData(m, 0, 0);
+  }
+
+  private gatherControl(): Control {
+    const c = this.ctrl;
+    c.target = null;
+    c.steerX = (this.keys.has('arrowright') || this.keys.has('d') ? 1 : 0) - (this.keys.has('arrowleft') || this.keys.has('a') ? 1 : 0);
+    c.steerY = (this.keys.has('arrowup') || this.keys.has('w') ? 0.6 : 0) - (this.keys.has('arrowdown') || this.keys.has('s') ? 1 : 0);
+    c.boost = this.boostHeld || this.keys.has('shift');
+    if (this.pointer) c.target = this.clientToWorld(this.pointer.x, this.pointer.y);
+    const hand = this.cfg.hand;
+    if (hand) {
+      if (!c.target && hand.state.tip) {
+        c.target = { x: this.cx + hand.state.tip.u * this.aspect, y: this.cy + (1 - hand.state.tip.v) };
+      }
+      if (hand.jumpQueued) this.jumpQueued = true;
+      if (hand.cutQueued) this.cutQueued = true;
+      hand.jumpQueued = false;
+      hand.cutQueued = false;
+    }
+    c.jump = this.jumpQueued;
+    this.jumpQueued = false;
+    return c;
+  }
+
+  private update(dt: number) {
+    this.t += dt;
+    this.windNow = this.wind.sample(this.t);
+    for (const k of Object.keys(this.active) as PowerType[]) this.active[k] = Math.max(0, this.active[k] - dt);
+
+    if (this.countdown > 0) {
+      const before = Math.ceil(this.countdown);
+      this.countdown -= dt;
+      if (Math.ceil(this.countdown) !== before) sfx.click();
+      // Hover gently while counting down.
+      this.player.y += (this.playerAnchor().y + 0.5 - this.player.y) * dt * 3;
+      this.player.x += (this.playerAnchor().x - this.player.x) * dt * 3;
+      if (this.bot) {
+        this.bot.y += (this.botAnchor().y + 0.55 - this.bot.y) * dt * 3;
+        this.bot.x += (this.botAnchor().x - 0.1 - this.bot.x) * dt * 3;
+      }
+      this.recordTails();
+      this.updateParticles(dt);
+      return;
+    }
+
+    if (this.endTimer >= 0) {
+      this.endTimer -= dt;
+      this.updateFree(dt);
+      this.updateParticles(dt);
+      if (this.endTimer < 0 && this.endResult) {
+        this.ended = true;
+        this.onEnd(this.endResult);
+      }
+      return;
+    }
+
+    this.timeLeft -= dt;
+
+    // AR safety/quality: not enough sky → pause spawning, prompt the player.
+    if (this.cfg.mode === 'ar') {
+      const low = !this.scene || this.scene.confidence < 0.22;
+      this.lowSkyFor = low ? this.lowSkyFor + dt : 0;
+    }
+
+    const c = this.gatherControl();
+    const pa = this.playerAnchor();
+    const mods = { speed: this.active.speed > 0 ? 1.5 : 1, sensitivity: this.cfg.settings.sensitivity };
+    const ev = stepKite(this.player, this.cfg.kite, c, this.windNow, pa, dt, mods, this.bounds());
+    if (ev.jumped) {
+      sfx.jump();
+      this.burst(this.player.x, this.player.y - 0.04, 6, 'rgba(255,255,255,0.8)', 0.006);
+    }
+    if (ev.crashed) {
+      sfx.crash();
+      buzz([40, 30, 40], this.cfg.settings.vibration);
+      this.score = Math.max(0, this.score - 10);
+      this.floatText(this.player.x, this.player.y + 0.08, '-10', '#ff6b6b');
+    }
+
+    if (this.bot && this.bf && this.botDef && this.cfg.bot) this.updateBot(dt);
+    this.updateDuel(dt);
+    this.updateItems(dt);
+    this.updateFree(dt);
+    this.updateParticles(dt);
+    this.recordTails();
+
+    // Win / lose checks.
+    if (this.cfg.level.kind === 'duel' || this.cfg.level.kind === 'tournament') {
+      if (this.timeLeft <= 0) {
+        const won = this.pf.hp >= (this.bf?.hp ?? 0);
+        this.finish(won, 'timeout', 0.8);
+      }
+    } else {
+      if (this.coins >= this.cfg.goalCoins) this.finish(true, 'goal', 1.2);
+      else if (this.timeLeft <= 0) this.finish(false, 'timeout', 0.6);
+    }
+  }
+
+  private recordTails() {
+    const push = (tail: Pt[], b: KiteBody, size: number) => {
+      const sx = this.sx(b.x);
+      const sy = this.sy(b.y) + size * 0.95;
+      tail.unshift({ x: sx, y: sy });
+      // Gravity + wind pull the tail down-wind.
+      for (let i = 1; i < tail.length; i++) {
+        tail[i].y += this.H * 0.0016;
+        tail[i].x -= this.windNow.x * this.H * 0.003;
+      }
+      if (tail.length > 18) tail.length = 18;
+    };
+    const size = this.H * 0.06;
+    push(this.playerTail, this.player, size);
+    if (this.bot) push(this.botTail, this.bot, size);
+  }
+
+  private updateBot(dt: number) {
+    const bot = this.bot!;
+    const bf = this.bf!;
+    const def = this.cfg.bot!;
+    const brain = this.botBrain;
+    const pa = this.playerAnchor();
+    const ba = this.botAnchor();
+    const skill = def.skill;
+
+    brain.flipIn -= dt;
+    if (brain.flipIn <= 0) {
+      brain.side *= -1;
+      brain.flipIn = 1.2 + this.rng() * (2.4 - skill * 1.2);
+    }
+    // Aim at a point across the player's string so the two strings cross,
+    // sweeping side to side to "saw".
+    let aim: Pt;
+    const p = this.player;
+    const evade = bf.hp < this.pf.hp - 25 && this.rng() < 0.5;
+    if (p.crashed > 0 || evade) {
+      aim = { x: ba.x - 0.15 + Math.sin(this.t * 0.7) * 0.2, y: ba.y + 0.85 };
+    } else {
+      const along = 0.55 + 0.15 * Math.sin(this.t * 0.9);
+      const mx = pa.x + (p.x - pa.x) * along;
+      const my = pa.y + (p.y - pa.y) * along;
+      const dx = p.x - pa.x;
+      const dy = p.y - pa.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const off = 0.22 * brain.side;
+      aim = { x: mx + (-dy / len) * off, y: my + (dx / len) * off + 0.15 };
+    }
+    // Reaction lag + aim noise for lower-skill bots.
+    const noise = (1 - skill) * 0.25;
+    aim.x += (this.rng() - 0.5) * noise;
+    aim.y += (this.rng() - 0.5) * noise;
+    const react = Math.min(1, dt * (1.5 + skill * 4));
+    brain.aim.x += (aim.x - brain.aim.x) * react;
+    brain.aim.y += (aim.y - brain.aim.y) * react;
+
+    const ctl: Control = {
+      target: { x: brain.aim.x, y: brain.aim.y },
+      steerX: 0,
+      steerY: 0,
+      jump: bot.y < this.cy + 0.3 && this.rng() < 0.08,
+      boost: this.crossPt != null && this.rng() < skill,
+    };
+    const scale = 0.55 + skill * 0.45;
+    stepKite(bot, this.botDef!, ctl, this.windNow, ba, dt, { speed: scale, sensitivity: 1 }, this.bounds());
+
+    // Defensive shield once per match when losing a saw fight.
+    if (!brain.shieldUsed && this.crossPt && bf.hp < 45 && this.rng() < skill * 0.05) {
+      brain.shieldUsed = true;
+      bf.shield = 3;
+      this.onToast(`${def.name} raised a shield!`);
+    }
+  }
+
+  private updateDuel(dt: number) {
+    const wantCut = this.cutQueued;
+    this.cutQueued = false;
+    if (!this.bot || !this.bf) {
+      if (wantCut) this.onToast('No opponent here: use CUT in Kite Battle.');
+      return;
+    }
+    const pa = this.playerAnchor();
+    const ba = this.botAnchor();
+    const alive = this.player.crashed <= 0 && this.bot.crashed <= 0;
+    this.crossPt = alive ? segmentIntersection(pa, this.player, ba, this.bot) : null;
+    const crossing = this.crossPt != null;
+    // Lower-skill bots saw more gently so new players can learn.
+    this.bf.speedMod = 0.55 + 0.45 * this.cfg.bot!.skill;
+    this.pf.speedMod = this.active.speed > 0 ? 1.4 : 1;
+    let botCut = false;
+    if (crossing) {
+      this.botBrain.cutDelay -= dt;
+      if (this.botBrain.cutDelay <= 0 && this.rng() < this.cfg.bot!.skill * dt * 2.2) {
+        botCut = true;
+        this.botBrain.cutDelay = 1.5 - this.cfg.bot!.skill;
+      }
+    }
+    const res = duelTick(this.pf, this.bf, { crossing, aSpeed: speedOf(this.player), bSpeed: speedOf(this.bot), aCut: wantCut, bCut: botCut }, dt);
+    if (crossing && this.crossPt) {
+      if (this.rng() < 0.5) {
+        this.particles.push({ x: this.crossPt.x, y: this.crossPt.y, vx: (this.rng() - 0.5) * 0.6, vy: (this.rng() - 0.3) * 0.6, life: 0.3, max: 0.3, color: '#fff7b0', size: 0.006 });
+      }
+      if (this.rng() < 0.15) sfx.saw();
+    }
+    if (wantCut && !crossing) this.onToast('Cross strings first, then CUT!');
+    if (res.aCutLanded) {
+      sfx.cut();
+      buzz(60, this.cfg.settings.vibration);
+      if (this.crossPt) this.burst(this.crossPt.x, this.crossPt.y, 18, '#ffe066', 0.01);
+    }
+    if (res.bCutLanded) {
+      sfx.cut();
+      if (this.crossPt) this.burst(this.crossPt.x, this.crossPt.y, 12, '#ff6b6b', 0.008);
+    }
+    if (res.winner === 'a') {
+      this.free.push({ body: this.bot, def: this.botDef!, spin: 2.5, t: 0 });
+      this.bot = null;
+      this.score += 500 + Math.round(this.pf.hp * 5);
+      this.floatText(this.player.x, this.player.y + 0.1, 'KITE CUT! +500', '#ffe066');
+      sfx.win();
+      this.finish(true, 'cut', 2.2);
+    } else if (res.winner === 'b') {
+      this.free.push({ body: this.player, def: this.cfg.kite, spin: -2.5, t: 0 });
+      sfx.lose();
+      this.finish(false, 'was-cut', 2.2);
+    }
+  }
+
+  private updateItems(dt: number) {
+    const lvl = this.cfg.level;
+    const maxItems = lvl.kind === 'duel' || lvl.kind === 'tournament' ? 3 : 6;
+    const lowSky = this.cfg.mode === 'ar' && this.lowSkyFor > 1;
+    this.spawnIn -= dt;
+    if (this.spawnIn <= 0 && this.items.length < maxItems && !lowSky) {
+      this.spawnIn = 0.55 + this.rng() * 0.6;
+      this.spawnItem();
+    }
+    const magnet = this.active.magnet > 0;
+    const p = this.player;
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const it = this.items[i];
+      it.age += dt;
+      if (magnet && it.type !== 'shield' && it.type !== 'speed' && it.type !== 'magnet') {
+        const dx = p.x - it.x;
+        const dy = p.y - it.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 0.45 && d > 1e-4) {
+          it.x += (dx / d) * dt * 0.9;
+          it.y += (dy / d) * dt * 0.9;
+        }
+      }
+      if (p.crashed <= 0 && Math.hypot(p.x - it.x, p.y + 0.01 - it.y) < KITE_RADIUS + it.r) {
+        this.collect(it);
+        this.items.splice(i, 1);
+        continue;
+      }
+      if (it.age > it.life) this.items.splice(i, 1);
+    }
+  }
+
+  private spawnItem() {
+    const lvl = this.cfg.level;
+    const r = this.rng();
+    let type: ItemType = 'coin';
+    if (lvl.powerUps && r < 0.09) type = (['shield', 'speed', 'magnet'] as const)[Math.floor(this.rng() * 3)];
+    else if (r < 0.19) type = 'star';
+    else if (r < 0.22) type = 'gem';
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const u = 0.08 + this.rng() * 0.84;
+      const v = 0.08 + this.rng() * 0.55; // upper part of the view only
+      // In AR, only spawn where the camera sees open sky (BRD 6.4).
+      if (this.cfg.mode === 'ar' && this.scene && !isSkyAt(this.scene, u, v)) continue;
+      const x = this.cx + u * this.aspect;
+      const y = this.cy + (1 - v);
+      const pa = this.playerAnchor();
+      if (Math.hypot(x - pa.x, y - pa.y) > this.player.lineLen * 0.98) continue; // reachable
+      this.items.push({ type, x, y, r: type === 'coin' ? 0.028 : 0.032, age: 0, life: 9 + this.rng() * 5, phase: this.rng() * 6 });
+      return;
+    }
+  }
+
+  private collect(it: Item) {
+    const v = this.cfg.settings.vibration;
+    switch (it.type) {
+      case 'coin':
+        this.coins++;
+        this.score += 10;
+        sfx.coin();
+        buzz(12, v);
+        this.floatText(it.x, it.y, '+10', '#ffe066');
+        break;
+      case 'star':
+        this.starsGot++;
+        this.score += 50;
+        sfx.star();
+        buzz(20, v);
+        this.floatText(it.x, it.y, '+50 ★', '#ffd60a');
+        break;
+      case 'gem':
+        this.gems++;
+        this.score += 100;
+        sfx.star();
+        buzz([20, 20, 20], v);
+        this.floatText(it.x, it.y, '+1 💎', '#7df9ff');
+        break;
+      default:
+        this.powers[it.type]++;
+        sfx.power();
+        this.floatText(it.x, it.y, `+1 ${it.type}`, '#ffffff');
+    }
+    this.burst(it.x, it.y, 10, it.type === 'gem' ? '#7df9ff' : '#ffd60a', 0.007);
+  }
+
+  private updateFree(dt: number) {
+    for (const f of this.free) {
+      f.t += dt;
+      f.body.vx += (this.windNow.x * 1.2 + 0.15 * Math.sign(f.spin)) * dt;
+      f.body.vy += (-0.25 + Math.sin(f.t * 3) * 0.3) * dt;
+      f.body.x += f.body.vx * dt;
+      f.body.y += f.body.vy * dt;
+      f.body.angle += f.spin * dt;
+    }
+    this.free = this.free.filter((f) => f.t < 4);
+  }
+
+  private updateParticles(dt: number) {
+    for (const p of this.particles) {
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (!p.text) p.vy -= 0.6 * dt;
+    }
+    this.particles = this.particles.filter((p) => p.life > 0);
+  }
+
+  private burst(x: number, y: number, n: number, color: string, size: number) {
+    if (this.cfg.settings.lowPower) n = Math.ceil(n / 2);
+    for (let i = 0; i < n; i++) {
+      const a = this.rng() * Math.PI * 2;
+      const s = 0.2 + this.rng() * 0.5;
+      this.particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.5 + this.rng() * 0.3, max: 0.8, color, size });
+    }
+  }
+
+  private floatText(x: number, y: number, text: string, color: string) {
+    this.particles.push({ x, y, vx: 0, vy: 0.18, life: 1, max: 1, color, size: 0.03, text });
+  }
+
+  private finish(won: boolean, reason: GameResult['reason'], delay: number) {
+    if (this.endResult) return;
+    if (won && reason !== 'cut') this.score += Math.max(0, Math.round(this.timeLeft * 5));
+    if (won && reason === 'goal') sfx.win();
+    if (!won && reason === 'timeout') sfx.lose();
+    this.endResult = {
+      score: this.score,
+      coins: this.coins,
+      stars: this.starsGot,
+      gems: this.gems,
+      won,
+      timeLeft: Math.max(0, this.timeLeft),
+      duration: this.cfg.duration,
+      reason,
+      hpLeft: this.pf.hp,
+    };
+    if (reason === 'quit') {
+      this.ended = true;
+      this.onEnd(this.endResult);
+      return;
+    }
+    this.endTimer = delay;
+  }
+
+  // ---------- rendering ----------
+
+  private render() {
+    const { ctx, W, H } = this;
+    const ar = this.cfg.mode === 'ar' && this.cfg.video;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (ar) {
+      drawCover(ctx, this.cfg.video!, W, H);
+      // Light AR "transformation" of the sky: a soft tint and wind streaks.
+      ctx.fillStyle = 'rgba(80,140,255,0.06)';
+      ctx.fillRect(0, 0, W, H);
+    } else {
+      drawSky2D(ctx, W, H, this.cfg.level.theme, this.bd, this.t, this.windNow.x);
+    }
+    this.drawWindStreaks();
+    if (!ar) drawGround2D(ctx, W, H, this.cfg.level.theme, this.bd);
+
+    // Items
+    for (const it of this.items) {
+      const fade = Math.min(1, it.age * 4, (it.life - it.age) * 2);
+      const bob = Math.sin(this.t * 2 + it.phase) * 0.008;
+      drawItem(ctx, it.type, this.sx(it.x), this.sy(it.y + bob), it.r * H, this.t + it.phase, fade);
+    }
+
+    const size = H * 0.06;
+    const pa = this.playerAnchor();
+    // Strings
+    if (this.endResult?.reason !== 'was-cut') {
+      drawString(ctx, this.sx(pa.x), this.sy(pa.y), this.sx(this.player.x), this.sy(this.player.y) + size * 0.2, this.player.tension, 'rgba(255,255,255,0.95)', Math.max(1.5, H * 0.002));
+    }
+    if (this.bot) {
+      const ba = this.botAnchor();
+      drawString(ctx, this.sx(ba.x), this.sy(ba.y), this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2, this.bot.tension, 'rgba(255,90,90,0.95)', Math.max(1.5, H * 0.002));
+    }
+    // Kites
+    for (const f of this.free) {
+      drawKite(ctx, this.sx(f.body.x), this.sy(f.body.y), size, f.body.angle, f.def, [], { alpha: Math.max(0, 1 - f.t / 4) });
+    }
+    if (this.bot && this.botDef) {
+      drawKite(ctx, this.sx(this.bot.x), this.sy(this.bot.y), size, this.bot.angle, this.botDef, this.botTail, {
+        alpha: this.bot.crashed > 0 ? 0.5 : 1,
+        shield: (this.bf?.shield ?? 0) > 0,
+      });
+      ctx.font = `600 ${Math.round(H * 0.018)}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      const label = this.cfg.bot!.name;
+      const lw = ctx.measureText(label).width + H * 0.02;
+      ctx.fillRect(this.sx(this.bot.x) - lw / 2, this.sy(this.bot.y) - size * 1.55, lw, H * 0.026);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(label, this.sx(this.bot.x), this.sy(this.bot.y) - size * 1.55 + H * 0.019);
+    }
+    if (this.endResult?.reason !== 'was-cut') {
+      const jumpGlow = this.player.sinceJump < 0.25 ? 'rgba(255,255,255,0.9)' : this.active.speed > 0 ? 'rgba(255,200,0,0.9)' : undefined;
+      drawKite(ctx, this.sx(this.player.x), this.sy(this.player.y), size, this.player.angle, this.cfg.kite, this.playerTail, {
+        alpha: this.player.crashed > 0 ? 0.5 : 1,
+        glow: jumpGlow,
+        shield: this.pf.shield > 0,
+      });
+      if (this.active.magnet > 0) {
+        ctx.strokeStyle = 'rgba(255,0,110,0.35)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(this.sx(this.player.x), this.sy(this.player.y), 0.45 * H * (0.9 + Math.sin(this.t * 6) * 0.05), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // Occlusion: draw the camera's non-sky regions (trees, buildings) back
+    // over the kites so they appear to fly behind them (BRD FR-008).
+    if (ar && this.cfg.settings.occlusion && this.scene && !this.cfg.settings.lowPower) {
+      const f = this.fgCanvas.getContext('2d')!;
+      f.globalCompositeOperation = 'source-over';
+      f.clearRect(0, 0, this.fgCanvas.width, this.fgCanvas.height);
+      drawCover(f, this.cfg.video!, this.fgCanvas.width, this.fgCanvas.height);
+      f.globalCompositeOperation = 'destination-in';
+      f.imageSmoothingEnabled = true;
+      f.drawImage(this.maskCanvas, 0, 0, this.fgCanvas.width, this.fgCanvas.height);
+      f.globalCompositeOperation = 'source-over';
+      ctx.drawImage(this.fgCanvas, 0, 0, W, H);
+    }
+
+    // Crossing indicator
+    if (this.crossPt) {
+      const x = this.sx(this.crossPt.x);
+      const y = this.sy(this.crossPt.y);
+      ctx.strokeStyle = 'rgba(255,240,120,0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, y, H * (0.02 + Math.sin(this.t * 20) * 0.004), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Particles
+    for (const p of this.particles) {
+      const a = Math.max(0, p.life / p.max);
+      if (p.text) {
+        ctx.globalAlpha = a;
+        ctx.font = `800 ${Math.round(p.size * H)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+        ctx.strokeText(p.text, this.sx(p.x), this.sy(p.y));
+        ctx.fillStyle = p.color;
+        ctx.fillText(p.text, this.sx(p.x), this.sy(p.y));
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = a;
+        ctx.beginPath();
+        ctx.arc(this.sx(p.x), this.sy(p.y), p.size * H, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // Finger / fingertip indicators
+    const tip = this.cfg.hand?.state.tip;
+    if (tip) {
+      const x = tip.u * W;
+      const y = tip.v * H;
+      ctx.fillStyle = this.cfg.hand!.state.pinching ? 'rgba(255,80,80,0.85)' : 'rgba(0,255,200,0.75)';
+      ctx.beginPath();
+      ctx.arc(x, y, H * 0.018, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    if (this.pointer) {
+      const r = this.canvas.getBoundingClientRect();
+      const x = (this.pointer.x - r.left) * this.dpr;
+      const y = (this.pointer.y - r.top) * this.dpr;
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, H * 0.03, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  private drawWindStreaks() {
+    if (this.cfg.settings.lowPower) return;
+    const { ctx, W, H } = this;
+    const wx = this.windNow.x;
+    const n = Math.round(4 + Math.abs(wx) * 14);
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = Math.max(1, H * 0.0018);
+    for (let i = 0; i < n; i++) {
+      const seed = i * 97.31;
+      const speed = 0.3 + ((seed * 13) % 1) * 0.6;
+      const yy = ((seed * 7.7) % 1) * 0.6 + 0.05;
+      const xx = ((this.t * speed * (0.2 + Math.abs(wx)) * Math.sign(wx || 1) + (seed % 1)) % 1.2 + 1.2) % 1.2 - 0.1;
+      const len = (0.03 + Math.abs(wx) * 0.08) * W;
+      ctx.beginPath();
+      ctx.moveTo(xx * W, yy * H);
+      ctx.lineTo(xx * W - len * Math.sign(wx || 1), yy * H + Math.sin(this.t + i) * 3);
+      ctx.stroke();
+    }
+  }
+
+  private emitHud() {
+    this.onHud({
+      score: this.score,
+      coins: this.coins,
+      goal: this.cfg.goalCoins,
+      timeLeft: Math.max(0, this.timeLeft),
+      wind: this.windNow,
+      energy: this.player.energy,
+      tension: this.player.tension,
+      powers: { ...this.powers },
+      active: { ...this.active },
+      playerHp: this.pf.hp,
+      botHp: this.bf?.hp ?? 0,
+      crossing: this.crossPt != null,
+      countdown: this.countdown,
+      scene: this.scene,
+      lowSky: this.cfg.mode === 'ar' && this.lowSkyFor > 1,
+      paused: this.paused,
+      handSeen: !!this.cfg.hand?.state.tip,
+      cutReady: this.pf.cutCooldown <= 0,
+    });
+  }
+
+  /** Test hook: a compact snapshot of game state. */
+  debugState() {
+    return { player: { ...this.player }, items: this.items.length, score: this.score, coins: this.coins, t: this.t, countdown: this.countdown, botHp: this.bf?.hp, playerHp: this.pf.hp };
+  }
+}
