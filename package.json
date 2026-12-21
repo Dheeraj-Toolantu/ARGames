@@ -16,6 +16,7 @@
     "@capacitor/android": "^9.2.0",
     "@capacitor/app": "^9.0.2",
     "@capacitor/core": "^9.2.0",
+    "@capacitor/screen-orientation": "^9.0.2",
     "@mediapipe/tasks-vision": "^1.5.0",
     "firebase": "^12.19.0",
     "maplibre-gl": "^5.24.2",

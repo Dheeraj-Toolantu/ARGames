@@ -3,6 +3,8 @@ import { AVATARS, BOTS, KITES, LEVELS, kiteById, type BotDef, type LevelDef } fr
 import { isLevelUnlocked, levelOf, loadSave, starsFor, writeSave, type SaveData } from './storage';
 import { Game, type GameResult, type Hud, type PowerType } from './game/engine';
 import { CONDITIONS, STYLES, isStyle, type Style } from './game/duel';
+import { applyOrientation } from './orientation';
+import type { ScreenMode } from './storage';
 import { kitePreview } from './game/render';
 import { attachVideo, openCamera, stopStream } from './ar/camera';
 import { SceneAnalyzer } from './ar/scene';
@@ -62,6 +64,7 @@ const S: Session = {
 };
 S.mode = S.save.preferredMode ?? '2d';
 setSound(S.save.settings.sound);
+void applyOrientation(S.save.settings.orientation);
 
 const persist = () => writeSave(S.save);
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -915,12 +918,19 @@ function pauseMenu(root: HTMLElement, game: Game, L: LevelDef, opts: PlayOpts) {
       <p class="muted small">Take a break. Look around and stay safe.</p>
       <button class="btn block" id="resume">▶ Resume</button>
       <button class="btn ghost block" data-help="${L.kind === 'duel' || L.kind === 'tournament' ? 'battle' : 'fly'}">❓ How to play</button>
+      <button class="btn ghost block" id="rotate">${window.innerWidth > window.innerHeight ? '📱 Play vertically' : '📲 Play horizontally'}</button>
       ${opts.friend ? '<p class="small" style="color:var(--gold)">Friend Battle keeps going while this is open!</p>' : `<button class="btn ghost block" id="restart">↻ Restart</button>
       ${S.mode === 'ar' ? '<button class="btn ghost block" id="to2d">🌤️ Switch to 2D</button>' : ''}`}
       <button class="btn ghost block" id="quit">${opts.friend ? '🏳️ Give Up' : '🏠 Quit to Home'}</button>
     </div>`;
   $('.hud', root).appendChild(ov);
   ov.querySelector('#resume')!.addEventListener('click', () => (ov.remove(), game.setPaused(false)));
+  ov.querySelector('#rotate')?.addEventListener('click', () => {
+    sfx.click();
+    setScreenMode(window.innerWidth > window.innerHeight ? 'portrait' : 'landscape');
+    ov.remove();
+    game.setPaused(false);
+  });
   ov.querySelector('#restart')?.addEventListener('click', () => play(L, opts));
   ov.querySelector('#to2d')?.addEventListener('click', () => {
     S.mode = '2d';
@@ -1278,12 +1288,47 @@ function profile() {
   $('#edit').addEventListener('click', signIn);
 }
 
+// ---------------------------------------------------------------- screen orientation
+
+const SCREEN_MODES: { id: ScreenMode; label: string }[] = [
+  { id: 'portrait', label: '📱 Vertical' },
+  { id: 'landscape', label: '📲 Horizontal' },
+  { id: 'auto', label: '🔄 Auto-rotate' },
+];
+function orientationPickerHtml(): string {
+  const cur = S.save.settings.orientation;
+  return `<div class="setting col"><span>Screen</span><div class="seg" role="radiogroup" aria-label="Screen orientation">${SCREEN_MODES.map(
+    (m) => `<button class="${m.id === cur ? 'on' : ''}" data-orient="${m.id}" role="radio" aria-checked="${m.id === cur}">${m.label}</button>`,
+  ).join('')}</div></div>`;
+}
+function setScreenMode(m: ScreenMode) {
+  S.save.settings.orientation = m;
+  persist();
+  void applyOrientation(m).then((ok) => {
+    if (!ok && m !== 'auto') toast(m === 'landscape' ? 'Turn your phone sideways to play horizontally' : 'Turn your phone upright to play vertically');
+  });
+}
+function bindOrientationPicker(root: ParentNode) {
+  root.querySelectorAll<HTMLButtonElement>('[data-orient]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const m = b.dataset.orient as ScreenMode;
+      sfx.click();
+      setScreenMode(m);
+      root.querySelectorAll<HTMLButtonElement>('[data-orient]').forEach((o) => {
+        o.classList.toggle('on', o === b);
+        o.setAttribute('aria-checked', String(o === b));
+      });
+    }),
+  );
+}
+
 function settingsScreen() {
   const st = S.save.settings;
   const sw = (key: keyof typeof st, label: string, desc = '') =>
     `<label class="setting"><span>${label}${desc ? `<small>${desc}</small>` : ''}</span><span class="switch"><input type="checkbox" data-s="${key}" ${st[key] ? 'checked' : ''}/><i></i></span></label>`;
   show(`${header('Settings')}
     <div class="card">
+      ${orientationPickerHtml()}
       ${sw('sound', 'Sound Effects')}
       ${sw('music', 'Music')}
       ${sw('vibration', 'Vibration')}
@@ -1306,6 +1351,7 @@ function settingsScreen() {
       Maps © <a class="link" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors · Tiles by OpenFreeMap · Rendering by MapLibre · Hand tracking by MediaPipe.
     </div>`);
   onBack();
+  bindOrientationPicker(app);
   $$('[data-s]').forEach((el) =>
     el.addEventListener('change', () => {
       const k = el.dataset.s as keyof typeof st;

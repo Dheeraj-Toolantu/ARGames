@@ -393,7 +393,7 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
 #astra.on { box-shadow: 0 0 22px #ff6a00; }
 .meter.sky i { background: linear-gradient(90deg, #4cc9f0, #b5f0ff); }
 .pill.fuel.low { animation: pulse 0.45s infinite alternate; box-shadow: 0 0 0 2px #ff5b5b; }
-.hud .hint { z-index: 3; bottom: auto; top: calc(150px + var(--safe-top)); }
+.hud .hint { z-index: 3; bottom: auto; top: calc(186px + var(--safe-top)); }
 .hud.duel .hint { top: calc(122px + var(--safe-top)); left: auto; right: 10px; transform: none; width: min(46vw, 200px); font-size: 13px; padding: 8px 10px; }
 /* The pad owns the bottom of the screen: the coin goal moves up under the HUD pills. */
 .hud .goal { bottom: auto; top: calc(56px + var(--safe-top)); left: auto; right: 10px; transform: none; width: min(44vw, 190px); padding: 8px 10px; }
@@ -434,3 +434,45 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
 
 .banner { max-width: 94vw; white-space: normal; text-align: center; }
 .hud.duel .banner { font-size: 17px; padding: 8px 14px; }
+
+/* ---- screen orientation picker ---- */
+.setting.col { flex-direction: column; align-items: stretch; gap: 8px; }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; border-radius: 14px; background: rgba(0, 0, 0, 0.3); }
+.seg button { padding: 9px 4px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; font-size: 13px; font-weight: 800; cursor: pointer; }
+.seg button.on { background: linear-gradient(90deg, #7b2ff7, #ff2d95); box-shadow: 0 2px 10px rgba(123, 47, 247, 0.45); }
+
+/* ---- horizontal (landscape) phones ---- */
+@media (orientation: landscape) and (max-height: 560px) {
+  .screen { padding: calc(10px + var(--safe-top)) max(16px, env(safe-area-inset-right)) calc(14px + var(--safe-bot)) max(16px, env(safe-area-inset-left)); }
+  .wrap { max-width: 760px; }
+  .splash { display: grid; grid-template-columns: auto auto; grid-template-areas: 'brand brand' 'kite title' 'kite start' 'feat feat'; gap: 10px 32px; align-content: center; justify-content: center; }
+  .splash .brand { grid-area: brand; justify-content: center; }
+  .splash .kite-hero { grid-area: kite; width: 120px; justify-self: center; }
+  .splash > div:not(.brand):not(.features) { grid-area: title; }
+  .splash #start { grid-area: start; }
+  .splash .features { grid-area: feat; }
+  .title-xl { font-size: clamp(30px, 7vh, 44px); }
+  .overlay.sheet .card, .overlay .card { max-height: 92vh; overflow-y: auto; }
+
+  /* In play: info on the top row, controls on the sides, the sky in the middle. */
+  .hud-left, .hud-left.duel { top: calc(52px + var(--safe-top)) !important; left: max(10px, env(safe-area-inset-left)) !important; gap: 4px !important; }
+  .hud-left .pill { padding: 4px 9px; font-size: 12px; }
+  .pill.tension { min-width: 130px; gap: 2px; }
+  .tmeter { height: 7px; }
+  .tmeter b { top: -3px; height: 13px; }
+  .vsbar { top: calc(8px + var(--safe-top)); width: min(46vw, 400px); padding: 4px 8px; }
+  .hud.duel .top .pill:nth-child(1) { display: none; }
+  .hud .hint, .hud.duel .hint { top: auto; bottom: calc(10px + var(--safe-bot)); left: 50%; right: auto; transform: translateX(-50%); width: min(40vw, 320px); font-size: 12px; padding: 6px 10px; }
+  .hud .goal { top: calc(52px + var(--safe-top)); right: max(10px, env(safe-area-inset-right)); width: min(30vw, 190px); }
+  .pad .stick-zone { top: 45%; width: 34%; }
+  .pad .stick { width: 104px; height: 104px; margin: -52px 0 0 -52px; left: calc(80px + env(safe-area-inset-left)); top: calc(100% - 84px - var(--safe-bot)); }
+  .tb { --bs-land: 0.86; width: calc(var(--s) * var(--bs) * var(--bs-land)); height: calc(var(--s) * var(--bs) * var(--bs-land)); right: calc(var(--r) * var(--bs) * var(--bs-land) + max(12px, env(safe-area-inset-right))); bottom: calc(var(--b) * var(--bs) * var(--bs-land) + max(10px, var(--safe-bot))); }
+  .banner, .hud.duel .banner { top: 34%; font-size: 17px; max-width: 52vw; }
+  .countdown { font-size: 72px; }
+  .hand-cam { bottom: calc(8px + var(--safe-bot)) !important; }
+}
+.skymap .map { background: linear-gradient(180deg, #7cc0ff 0%, #cfe9ff 30%, #bfe3a8 30.5%, #a9d892 100%); }
+@media (orientation: landscape) and (max-height: 560px) {
+  .sm-nearby { max-height: calc(100vh - 150px - var(--safe-top)); overflow-y: auto; }
+  .sm-battle { right: auto; left: calc(50% + 140px); bottom: calc(14px + var(--safe-bot)); width: 66px; height: 66px; }
+}

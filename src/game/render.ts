@@ -13,7 +13,9 @@ export interface Backdrop {
   mirror: boolean;
   buildings: { x: number; w: number; h: number; kind: number; hue: number }[];
   trees: { x: number; r: number; h: number }[];
-  clouds: { x: number; y: number; s: number; speed: number }[];
+  clouds: { x: number; y: number; s: number; speed: number; puffs: { dx: number; dy: number; r: number }[] }[];
+  /** Phases of the two seamless hill ranges. */
+  hillPh: number[];
   birds: { x: number; y: number; s: number; phase: number; speed: number }[];
 }
 
@@ -50,8 +52,21 @@ export function makeBackdrop(seed: number, C = 4, mirror = false): Backdrop {
   }
   for (const l of landmarks) buildings.push({ x: l.x - l.w / 2, w: l.w, h: l.h, kind: l.kind, hue: 0.9 });
   const trees = Array.from({ length: 56 }, () => ({ x: r() * C, r: 0.025 + r() * 0.035, h: 0.04 + r() * 0.05 }));
-  const clouds = Array.from({ length: 26 }, () => ({ x: r() * C, y: 0.45 + r() * 0.5, s: 0.6 + r() * 0.9, speed: 0.4 + r() * 0.8 }));
+  const clouds = Array.from({ length: 26 }, () => ({ x: r() * C, y: 0.45 + r() * 0.5, s: 0.6 + r() * 0.9, speed: 0.4 + r() * 0.8, puffs: [] as { dx: number; dy: number; r: number }[] }));
   const birds = Array.from({ length: 14 }, () => ({ x: r() * C, y: 0.55 + r() * 0.35, s: 0.6 + r() * 0.6, phase: r() * 6, speed: 0.03 + r() * 0.04 }));
+  // Scenery detail from its own stream, so the skyline stays the same.
+  const r2 = makeRng(seed ^ 0x2c1b3c6d);
+  const hillPh = Array.from({ length: 10 }, () => r2() * Math.PI * 2);
+  for (const c of clouds) {
+    // A cumulus: a flat-bottomed row of puffs with a few towering on top.
+    const n = 4 + Math.floor(r2() * 3);
+    for (let i = 0; i < n; i++) {
+      const u = n === 1 ? 0 : i / (n - 1) - 0.5;
+      c.puffs.push({ dx: u * 3.4, dy: 0.45 + r2() * 0.2, r: 0.62 + r2() * 0.25 });
+    }
+    const m = 2 + Math.floor(r2() * 3);
+    for (let i = 0; i < m; i++) c.puffs.push({ dx: (r2() - 0.5) * 2.2, dy: 1 + r2() * 0.8, r: 0.6 + r2() * 0.45 });
+  }
   if (mirror) {
     const m = (x: number) => (((C - x) % C) + C) % C;
     for (const b of buildings) b.x = (((C - b.x - b.w) % C) + C) % C;
@@ -59,46 +74,166 @@ export function makeBackdrop(seed: number, C = 4, mirror = false): Backdrop {
     for (const c of clouds) c.x = m(c.x);
     for (const b of birds) b.x = m(b.x);
   }
-  return { C, mirror, buildings, trees, clouds, birds };
+  return { C, mirror, buildings, trees, clouds, birds, hillPh };
 }
 
-const THEMES: Record<Theme, { sky: string[]; far: string; near: string; ground: string[]; sun: string | null }> = {
-  morning: { sky: ['#3f8cff', '#8fcaff', '#d9f1ff'], far: '#9db8d9', near: '#5f7896', ground: ['#7fc46a', '#4f9a45'], sun: '#fff6c8' },
-  windy: { sky: ['#4a78d8', '#91b7f0', '#dce9fb'], far: '#9aaac4', near: '#5d6b85', ground: ['#86b86a', '#55894a'], sun: null },
-  battle: { sky: ['#1f6dff', '#6fb4ff', '#c8e7ff'], far: '#8aa6cc', near: '#4e6688', ground: ['#77b85f', '#3f8a3c'], sun: '#ffffff' },
-  city: { sky: ['#4b9dff', '#a5d4ff', '#eaf7ff'], far: '#a8b8cc', near: '#6d7f99', ground: ['#8cc478', '#5e9c57'], sun: '#fff3b0' },
-  festival: { sky: ['#2b1055', '#c0397a', '#ffae6b'], far: '#7a3f74', near: '#3d1f45', ground: ['#5a4a3a', '#3a2e24'], sun: '#ffd27a' },
+interface ThemeDef {
+  /** Sky gradient, top to horizon. */
+  sky: string[];
+  /** Haze colour at the horizon (also used for atmospheric depth). */
+  haze: string;
+  far: string;
+  near: string;
+  /** Distant and nearer hills. */
+  hills: [string, string];
+  ground: string[];
+  sun: string | null;
+  /** Cloud lit side and shaded underside. */
+  cloud: [string, string];
+  /** Lit windows at dusk. */
+  lights: boolean;
+}
+
+const THEMES: Record<Theme, ThemeDef> = {
+  morning: { sky: ['#2f74e8', '#5d9df5', '#a9d3ff', '#e4f3ff'], haze: '#eaf5ff', far: '#9db3cf', near: '#6a7f9c', hills: ['#a9bfd8', '#7f9f8a'], ground: ['#86c56c', '#5ea84f', '#3f8a3c'], sun: '#fff6c8', cloud: ['#ffffff', '#d5e1f2'], lights: false },
+  windy: { sky: ['#3a62c4', '#6b93df', '#aac4ef', '#e1eafa'], haze: '#e4ebf7', far: '#98a7c0', near: '#5f6d88', hills: ['#a6b3c9', '#7b9283'], ground: ['#8cbb70', '#63984f', '#467a3d'], sun: null, cloud: ['#f4f7fc', '#a9b6cc'], lights: false },
+  battle: { sky: ['#1557e0', '#3f8cf5', '#8fc6ff', '#dcefff'], haze: '#e3f1ff', far: '#8ea7c9', near: '#56708f', hills: ['#a2b9d6', '#729a7f'], ground: ['#7cbc63', '#55a04a', '#367c35'], sun: '#ffffff', cloud: ['#ffffff', '#d2deef'], lights: false },
+  city: { sky: ['#3488f0', '#68aef8', '#b4dbff', '#eef8ff'], haze: '#f0f7ff', far: '#a9b7c9', near: '#6e7f97', hills: ['#b2c2d4', '#86a690'], ground: ['#90c67c', '#69a85b', '#4a8a44'], sun: '#fff3b0', cloud: ['#ffffff', '#dae4f2'], lights: false },
+  festival: { sky: ['#1d0b45', '#5a1f6e', '#c0397a', '#ff9e5e'], haze: '#ffb07a', far: '#6e3b6e', near: '#35193f', hills: ['#8a4a72', '#4a2a48'], ground: ['#4f4234', '#3d3228', '#2a221b'], sun: '#ffd27a', cloud: ['#ffc9b8', '#8a4f8a'], lights: true },
 };
+
+/** Smooth, seamless hill height (0..1) around the 360° panorama. */
+function hillAt(bd: Backdrop, layer: 0 | 1, x: number): number {
+  const ks = layer === 0 ? [2, 5, 9, 17, 29] : [3, 7, 13, 23, 41];
+  const amp = [0.42, 0.28, 0.16, 0.09, 0.05];
+  const ph = bd.hillPh;
+  let v = 0;
+  for (let i = 0; i < ks.length; i++) v += amp[i] * Math.sin((2 * Math.PI * ks[i] * x) / bd.C + ph[layer * 5 + i]);
+  return 0.5 + v * 0.55;
+}
+
+const spriteCache = new Map<string, HTMLCanvasElement>();
+function cloudSprite(c: Backdrop['clouds'][number], idx: number, r: number, th: ThemeDef, key: string): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const k = `${key}:${idx}:${Math.round(r)}`;
+  const hit = spriteCache.get(k);
+  if (hit) return hit;
+  if (spriteCache.size > 160) spriteCache.clear();
+  const W = Math.ceil(r * 6.4);
+  const H = Math.ceil(r * 3.6);
+  const cv = document.createElement('canvas');
+  cv.width = W;
+  cv.height = H;
+  const g = cv.getContext('2d')!;
+  const cx = W / 2;
+  const base = H * 0.78;
+  // Body: every puff shares one vertical gradient, so the cloud is lit from
+  // above and shaded underneath like a real cumulus.
+  const grad = g.createLinearGradient(0, base - r * 2.2, 0, base);
+  grad.addColorStop(0, th.cloud[0]);
+  grad.addColorStop(0.55, th.cloud[0]);
+  grad.addColorStop(1, th.cloud[1]);
+  g.fillStyle = grad;
+  g.beginPath();
+  for (const p of c.puffs) {
+    const px = cx + p.dx * r;
+    const py = base - p.dy * r;
+    g.moveTo(px + p.r * r, py);
+    g.arc(px, py, p.r * r, 0, Math.PI * 2);
+  }
+  g.fill();
+  // Flat, darker base.
+  g.globalCompositeOperation = 'source-atop';
+  const bg = g.createLinearGradient(0, base - r * 0.5, 0, base + r * 0.4);
+  bg.addColorStop(0, 'rgba(0,0,0,0)');
+  bg.addColorStop(1, th.cloud[1]);
+  g.fillStyle = bg;
+  g.fillRect(0, base - r * 0.5, W, r);
+  // A soft, slightly flat base instead of round puff bottoms.
+  g.globalCompositeOperation = 'destination-out';
+  const cut = g.createLinearGradient(0, base - r * 0.15, 0, base + r * 0.45);
+  cut.addColorStop(0, 'rgba(0,0,0,0)');
+  cut.addColorStop(1, 'rgba(0,0,0,1)');
+  g.fillStyle = cut;
+  g.fillRect(0, base - r * 0.15, W, H);
+  g.globalCompositeOperation = 'source-atop';
+  // Sunlit rims on the top puffs.
+  for (const p of c.puffs) {
+    if (p.dy < 0.6) continue;
+    const px = cx + p.dx * r - p.r * r * 0.25;
+    const py = base - p.dy * r - p.r * r * 0.35;
+    const hg = g.createRadialGradient(px, py, 0, px, py, p.r * r);
+    hg.addColorStop(0, 'rgba(255,255,255,0.75)');
+    hg.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = hg;
+    g.fillRect(px - p.r * r, py - p.r * r, p.r * r * 2, p.r * r * 2);
+  }
+  g.globalCompositeOperation = 'source-over';
+  spriteCache.set(k, cv);
+  return cv;
+}
 
 export function drawSky2D(ctx: CanvasRenderingContext2D, w: number, h: number, theme: Theme, bd: Backdrop, t: number, windX: number, view: View = { cx: 0, span: w / h, C: bd.C }) {
   const th = THEMES[theme];
-  const g = ctx.createLinearGradient(0, 0, 0, h);
+  const horizon = h * 0.86;
+  const g = ctx.createLinearGradient(0, 0, 0, horizon);
   g.addColorStop(0, th.sky[0]);
-  g.addColorStop(0.55, th.sky[1]);
-  g.addColorStop(1, th.sky[2]);
+  g.addColorStop(0.35, th.sky[1]);
+  g.addColorStop(0.75, th.sky[2]);
+  g.addColorStop(1, th.sky[3]);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
 
   // The sun stays in one direction, so it moves across the screen as you turn.
-  const sunX = th.sun ? px(view, w, bd.C * (bd.mirror ? -0.08 : 0.08), h * 0.25) : null;
+  const sunX = th.sun ? px(view, w, bd.C * (bd.mirror ? -0.08 : 0.08), h * 0.6) : null;
   if (th.sun && sunX != null) {
     const sx = sunX;
-    const sy = h * (theme === 'festival' ? 0.62 : 0.14);
-    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, h * 0.18);
-    sg.addColorStop(0, th.sun);
-    sg.addColorStop(0.25, th.sun + 'cc');
+    const sy = h * (theme === 'festival' ? 0.66 : 0.14);
+    // Wide warm bloom lighting up the sky around the sun.
+    const bloom = ctx.createRadialGradient(sx, sy, 0, sx, sy, h * 0.6);
+    bloom.addColorStop(0, th.sun + '66');
+    bloom.addColorStop(0.35, th.sun + '22');
+    bloom.addColorStop(1, th.sun + '00');
+    ctx.fillStyle = bloom;
+    ctx.fillRect(sx - h * 0.6, sy - h * 0.6, h * 1.2, h * 1.2);
+    // Faint rays turning slowly.
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(t * 0.02);
+    ctx.fillStyle = th.sun + '14';
+    for (let i = 0; i < 12; i++) {
+      ctx.rotate(Math.PI / 6);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(h * 0.55, -h * 0.03);
+      ctx.lineTo(h * 0.55, h * 0.03);
+      ctx.fill();
+    }
+    ctx.restore();
+    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, h * 0.11);
+    sg.addColorStop(0, '#ffffff');
+    sg.addColorStop(0.28, th.sun);
+    sg.addColorStop(0.42, th.sun + 'aa');
     sg.addColorStop(1, th.sun + '00');
     ctx.fillStyle = sg;
-    ctx.fillRect(sx - h * 0.2, sy - h * 0.2, h * 0.4, h * 0.4);
+    ctx.fillRect(sx - h * 0.12, sy - h * 0.12, h * 0.24, h * 0.24);
   }
 
-  // Clouds drift with the wind, all the way round.
-  for (const c of bd.clouds) {
+  // Clouds drift with the wind, all the way round. Higher ones are bigger and
+  // brighter; low ones are smaller and fade into the haze.
+  for (let i = 0; i < bd.clouds.length; i++) {
+    const c = bd.clouds[i];
     const x = c.x + t * 0.012 * c.speed * (0.3 + windX * 4);
-    const cx = px(view, w, x, h * 0.15);
+    const r = h * 0.05 * c.s * (0.55 + c.y * 0.6);
+    const cx = px(view, w, x, r * 3.4);
     if (cx == null) continue;
-    drawCloud(ctx, cx, h * (1 - c.y), h * 0.05 * c.s, theme === 'festival' ? 'rgba(255,200,220,0.55)' : 'rgba(255,255,255,0.85)');
+    const cy = h * (1 - c.y);
+    const spr = cloudSprite(c, i, r, th, theme);
+    ctx.globalAlpha = Math.min(1, 0.45 + (c.y - 0.4) * 1.4);
+    if (spr) ctx.drawImage(spr, cx - spr.width / 2, cy - spr.height * 0.78);
+    else drawCloud(ctx, cx, cy, r, th.cloud[0]);
   }
+  ctx.globalAlpha = 1;
 
   // Ambient birds: scenery only, never targets (BRD 6.1).
   ctx.strokeStyle = theme === 'festival' ? 'rgba(40,10,40,0.6)' : 'rgba(30,40,60,0.55)';
@@ -115,27 +250,75 @@ export function drawSky2D(ctx: CanvasRenderingContext2D, w: number, h: number, t
     ctx.quadraticCurveTo(bx + s * 0.4, by - s * 0.1, bx + s, by - s * flap * 0.6);
     ctx.stroke();
   }
+
+  // Haze band along the horizon.
+  const hz = ctx.createLinearGradient(0, horizon - h * 0.3, 0, horizon);
+  hz.addColorStop(0, th.haze + '00');
+  hz.addColorStop(1, th.haze + 'aa');
+  ctx.fillStyle = hz;
+  ctx.fillRect(0, horizon - h * 0.3, w, h * 0.3);
+}
+
+function shade(hex: string, k: number): string {
+  // k < 0 darkens, k > 0 lightens.
+  const n = parseInt(hex.slice(1), 16);
+  const f = (c: number) => Math.round(k < 0 ? c * (1 + k) : c + (255 - c) * k);
+  return `rgb(${f(n >> 16)},${f((n >> 8) & 255)},${f(n & 255)})`;
 }
 
 export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number, theme: Theme, bd: Backdrop, view: View = { cx: 0, span: w / h, C: bd.C }) {
   const th = THEMES[theme];
   const base = h * 0.86;
   const unit = w / view.span;
-  // Skyline: towers, domes, temple spires and the four landmarks.
+  const sgn = bd.mirror ? -1 : 1;
+
+  // Two ranges of hills behind the city, fading into the haze.
+  for (const layer of [0, 1] as const) {
+    const top = layer === 0 ? h * 0.19 : h * 0.1;
+    const step = Math.max(4, Math.round(w / 140));
+    ctx.beginPath();
+    ctx.moveTo(0, base);
+    for (let sx = 0; sx <= w + step; sx += step) {
+      const wx = view.cx + (sx / w - 0.5) * view.span;
+      ctx.lineTo(sx, base - top * hillAt(bd, layer, sgn * wx) - h * 0.01);
+    }
+    ctx.lineTo(w, base);
+    ctx.closePath();
+    const hg = ctx.createLinearGradient(0, base - top, 0, base);
+    hg.addColorStop(0, th.hills[layer]);
+    hg.addColorStop(1, th.haze);
+    ctx.fillStyle = hg;
+    ctx.globalAlpha = layer === 0 ? 0.75 : 0.9;
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Skyline: towers, domes, temple spires and the four landmarks. Each block is
+  // lit from above with a shaded side, rooftop clutter and windows.
+  const sunLeft = !bd.mirror;
   for (const b of bd.buildings) {
     const bxl = px(view, w, b.x, b.w * unit + h * 0.1);
     if (bxl == null) continue;
     const bx = bxl;
     const bw = b.w * unit;
     const bh = b.h * h;
-    ctx.fillStyle = b.hue > 0.5 ? th.far : th.near;
+    const col = b.hue > 0.5 ? th.far : th.near;
+    const body = ctx.createLinearGradient(0, base - bh, 0, base);
+    body.addColorStop(0, shade(col, 0.12));
+    body.addColorStop(1, shade(col, -0.12));
+    ctx.fillStyle = body;
     if (b.kind === 3) {
       // TV tower: a thin mast with a pod.
       ctx.fillRect(bx + bw * 0.4, base - bh, bw * 0.2, bh);
       ctx.beginPath();
       ctx.ellipse(bx + bw / 2, base - bh * 0.78, bw * 0.75, bw * 0.35, 0, 0, Math.PI * 2);
       ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.fillRect(bx + bw * 0.1, base - bh * 0.79, bw * 0.8, bw * 0.06);
+      ctx.fillStyle = shade(col, -0.2);
       ctx.fillRect(bx + bw / 2 - 1, base - bh - bw * 1.2, 2, bw * 1.2);
+      ctx.fillStyle = '#ff4d4d';
+      ctx.fillRect(bx + bw / 2 - 2, base - bh - bw * 1.2 - 2, 4, 4);
       continue;
     }
     if (b.kind === 4) {
@@ -150,6 +333,8 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
       ctx.lineTo(bx + bw / 2, base - bh - bw * 1.6);
       ctx.lineTo(bx + bw * 0.9, base - bh - bw * 0.5);
       ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      ctx.fillRect(sunLeft ? bx + bw * 0.65 : bx, base - bh, bw * 0.35, bh);
       continue;
     }
     ctx.fillRect(bx, base - bh, bw, bh);
@@ -157,6 +342,14 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
       ctx.beginPath();
       ctx.arc(bx + bw / 2, base - bh, bw * 0.45, Math.PI, 0);
       ctx.fill();
+      const dg = ctx.createRadialGradient(bx + bw * 0.38, base - bh - bw * 0.2, 0, bx + bw / 2, base - bh, bw * 0.45);
+      dg.addColorStop(0, 'rgba(255,255,255,0.35)');
+      dg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = dg;
+      ctx.beginPath();
+      ctx.arc(bx + bw / 2, base - bh, bw * 0.45, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = shade(col, -0.2);
       ctx.fillRect(bx + bw / 2 - 1, base - bh - bw * 0.75, 2, bw * 0.3);
     } else if (b.kind === 2) {
       ctx.beginPath();
@@ -164,33 +357,79 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
       ctx.lineTo(bx + bw / 2, base - bh - bw * 0.9);
       ctx.lineTo(bx + bw, base - bh);
       ctx.fill();
+      // Temple flag.
+      ctx.fillStyle = '#ff8a1f';
+      ctx.beginPath();
+      ctx.moveTo(bx + bw / 2, base - bh - bw * 0.9);
+      ctx.lineTo(bx + bw / 2 + bw * 0.22, base - bh - bw * 0.98);
+      ctx.lineTo(bx + bw / 2, base - bh - bw * 1.06);
+      ctx.fill();
     } else {
-      // Windows
-      ctx.fillStyle = theme === 'festival' ? 'rgba(255,214,120,0.55)' : 'rgba(255,255,255,0.25)';
+      // Windows: a grid, some lit.
       const rows = Math.floor(bh / (h * 0.022));
       for (let i = 1; i < rows; i++) {
         for (let j = 0; j < 3; j++) {
-          ctx.fillRect(bx + bw * (0.15 + j * 0.28), base - bh + i * h * 0.022, bw * 0.15, h * 0.008);
+          const lit = ((i * 7 + j * 13 + Math.floor(b.hue * 97)) % 9) < (th.lights ? 5 : 2);
+          ctx.fillStyle = lit ? (th.lights ? 'rgba(255,214,120,0.85)' : 'rgba(255,250,225,0.45)') : 'rgba(20,30,55,0.28)';
+          ctx.fillRect(bx + bw * (0.15 + j * 0.28), base - bh + i * h * 0.022, bw * 0.15, h * 0.009);
         }
       }
+      // Rooftop: a parapet, and a water tank or an antenna on some.
+      ctx.fillStyle = shade(col, -0.25);
+      ctx.fillRect(bx - 1, base - bh, bw + 2, Math.max(1.5, h * 0.004));
+      const roof = Math.floor(b.hue * 10) % 3;
+      if (roof === 0) ctx.fillRect(bx + bw * 0.6, base - bh - h * 0.014, bw * 0.24, h * 0.014);
+      else if (roof === 1) ctx.fillRect(bx + bw * 0.3, base - bh - h * 0.03, 1.5, h * 0.03);
     }
+    // Shaded side away from the sun.
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    ctx.fillRect(sunLeft ? bx + bw * 0.72 : bx, base - bh, bw * 0.28, bh);
   }
+  // Atmospheric depth: the bottom of the skyline melts into the haze.
+  const mist = ctx.createLinearGradient(0, base - h * 0.12, 0, base);
+  mist.addColorStop(0, th.haze + '00');
+  mist.addColorStop(1, th.haze + '66');
+  ctx.fillStyle = mist;
+  ctx.fillRect(0, base - h * 0.12, w, h * 0.12);
+
+  // Ground: grass with mown stripes running away from you.
   const gg = ctx.createLinearGradient(0, base, 0, h);
   gg.addColorStop(0, th.ground[0]);
-  gg.addColorStop(1, th.ground[1]);
+  gg.addColorStop(0.4, th.ground[1]);
+  gg.addColorStop(1, th.ground[2]);
   ctx.fillStyle = gg;
   ctx.fillRect(0, base, w, h - base);
-  // Trees in front of the skyline.
+  ctx.fillStyle = 'rgba(255,255,255,0.05)';
+  for (let i = 0; i < 6; i++) {
+    const y0 = base + (h - base) * ((i / 6) ** 1.6);
+    const y1 = base + (h - base) * (((i + 0.5) / 6) ** 1.6);
+    ctx.fillRect(0, y0, w, y1 - y0);
+  }
+  // Trees in front of the skyline: shaded canopies, lit from above.
+  const leaf = theme === 'festival' ? ['#3c5236', '#1f2c1c'] : ['#4fa356', '#1f5f2b'];
   for (const t of bd.trees) {
     const tx = px(view, w, t.x, t.r * h * 2);
     if (tx == null) continue;
+    const r = t.r * h;
+    const cy = base - t.h * h * 0.7;
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.beginPath();
+    ctx.ellipse(tx, base + h * 0.004, r * 1.2, r * 0.18, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = '#5b3a22';
     ctx.fillRect(tx - h * 0.004, base - t.h * h * 0.6, h * 0.008, t.h * h * 0.6);
-    ctx.fillStyle = theme === 'festival' ? '#2f3d2a' : '#2f7d3b';
+    const cg = ctx.createLinearGradient(0, cy - r, 0, cy + r);
+    cg.addColorStop(0, leaf[0]);
+    cg.addColorStop(1, leaf[1]);
+    ctx.fillStyle = cg;
     ctx.beginPath();
-    ctx.arc(tx, base - t.h * h * 0.7, t.r * h, 0, Math.PI * 2);
-    ctx.arc(tx - t.r * h * 0.6, base - t.h * h * 0.5, t.r * h * 0.7, 0, Math.PI * 2);
-    ctx.arc(tx + t.r * h * 0.6, base - t.h * h * 0.5, t.r * h * 0.7, 0, Math.PI * 2);
+    ctx.arc(tx, cy, r, 0, Math.PI * 2);
+    ctx.arc(tx - r * 0.6, base - t.h * h * 0.5, r * 0.7, 0, Math.PI * 2);
+    ctx.arc(tx + r * 0.6, base - t.h * h * 0.5, r * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,220,0.16)';
+    ctx.beginPath();
+    ctx.arc(tx - r * 0.3, cy - r * 0.35, r * 0.45, 0, Math.PI * 2);
     ctx.fill();
   }
   // Compass marks along the ground: N E S W and the steps between.
@@ -203,6 +442,12 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
     ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.85)';
     ctx.fillText(names[i], x, base + h * 0.028);
   }
+  // A soft vignette pulls the eye to the middle of the sky.
+  const vg = ctx.createRadialGradient(w / 2, h * 0.45, Math.min(w, h) * 0.45, w / 2, h * 0.45, Math.max(w, h) * 0.85);
+  vg.addColorStop(0, 'rgba(0,0,30,0)');
+  vg.addColorStop(1, 'rgba(0,0,30,0.22)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, w, h);
 }
 
 /** The kite flyer standing on the ground; legs swing while running. */
@@ -356,32 +601,110 @@ export function drawKite(
   const top = -size * 0.75;
   const bot = size * 0.95;
   const midY = -size * 0.12;
+  // How far the bow (kamaan) bends back: more when the sail fills with wind.
+  const bowLift = size * (0.25 + fl * 0.08);
+  // Sail outline: the top edges follow the bow's curve, the lower edges are
+  // straight paper edges down to the tail end of the spine.
+  const sail = new Path2D();
+  sail.moveTo(0, top);
+  sail.quadraticCurveTo(w * 0.55, midY - bowLift * 0.9, w, midY);
+  sail.lineTo(0, bot);
+  sail.lineTo(-w, midY);
+  sail.quadraticCurveTo(-w * 0.55, midY - bowLift * 0.9, 0, top);
+  sail.closePath();
+  // Four paper panels.
   const pts: [number, number][] = [
     [0, top],
     [w, midY],
     [0, bot],
     [-w, midY],
   ];
+  ctx.save();
+  ctx.clip(sail);
   for (let i = 0; i < 4; i++) {
     const a = pts[i];
     const b = pts[(i + 1) % 4];
     ctx.fillStyle = def.colors[i];
     ctx.beginPath();
     ctx.moveTo(0, midY);
-    ctx.lineTo(a[0], a[1]);
-    ctx.lineTo(b[0], b[1]);
+    ctx.lineTo(a[0] * 1.3, a[1] * 1.3);
+    ctx.lineTo(b[0] * 1.3, b[1] * 1.3);
     ctx.closePath();
     ctx.fill();
   }
   ctx.shadowBlur = 0;
-  ctx.strokeStyle = 'rgba(60,30,10,0.8)';
-  ctx.lineWidth = Math.max(1, size * 0.04);
+  // Sunlight shining through thin paper: bright in the middle of each half,
+  // the sail billows so one side is a little darker (it swaps as it flutters).
+  const lit = ctx.createRadialGradient(-w * 0.2, midY - size * 0.05, size * 0.05, 0, midY, size * 1.05);
+  lit.addColorStop(0, 'rgba(255,255,240,0.38)');
+  lit.addColorStop(0.55, 'rgba(255,255,240,0.08)');
+  lit.addColorStop(1, 'rgba(0,0,20,0.28)');
+  ctx.fillStyle = lit;
+  ctx.fillRect(-w * 1.2, top * 1.2, w * 2.4, (bot - top) * 1.3);
+  const billow = ctx.createLinearGradient(-w, 0, w, 0);
+  const side = 0.1 + fl * 0.12;
+  billow.addColorStop(0, `rgba(0,0,30,${Math.max(0, side).toFixed(3)})`);
+  billow.addColorStop(0.5, 'rgba(0,0,30,0)');
+  billow.addColorStop(1, `rgba(0,0,30,${Math.max(0, 0.08 - fl * 0.12).toFixed(3)})`);
+  ctx.fillStyle = billow;
+  ctx.fillRect(-w * 1.2, top * 1.2, w * 2.4, (bot - top) * 1.3);
+  // Paper fibres and the soft shadow the spars cast on the sail.
+  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+  ctx.lineWidth = Math.max(0.5, size * 0.01);
   ctx.beginPath();
-  ctx.moveTo(0, top);
-  ctx.lineTo(0, bot);
-  ctx.moveTo(-w, midY);
-  ctx.quadraticCurveTo(0, midY - size * (0.25 + fl * 0.08), w, midY);
+  for (let i = -3; i <= 3; i++) {
+    ctx.moveTo(-w + i * size * 0.18, bot);
+    ctx.lineTo(w + i * size * 0.18, top);
+  }
   ctx.stroke();
+  ctx.strokeStyle = 'rgba(0,0,0,0.14)';
+  ctx.lineWidth = size * 0.07;
+  ctx.beginPath();
+  ctx.moveTo(size * 0.035, top);
+  ctx.lineTo(size * 0.035, bot);
+  ctx.moveTo(-w, midY + size * 0.03);
+  ctx.quadraticCurveTo(0, midY - bowLift + size * 0.03, w, midY + size * 0.03);
+  ctx.stroke();
+  ctx.restore();
+  // Folded paper rim around the edge.
+  ctx.strokeStyle = 'rgba(40,20,10,0.35)';
+  ctx.lineWidth = Math.max(0.8, size * 0.022);
+  ctx.stroke(sail);
+  // Tukkal: the little paper triangle at the bottom of a patang.
+  ctx.fillStyle = def.colors[2];
+  ctx.beginPath();
+  ctx.moveTo(0, bot - size * 0.05);
+  ctx.lineTo(size * 0.16, bot + size * 0.17);
+  ctx.lineTo(-size * 0.16, bot + size * 0.17);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fill();
+  ctx.fillStyle = def.colors[2];
+  ctx.beginPath();
+  ctx.moveTo(0, bot - size * 0.02);
+  ctx.lineTo(size * 0.12, bot + size * 0.14);
+  ctx.lineTo(-size * 0.12, bot + size * 0.14);
+  ctx.closePath();
+  ctx.fill();
+  // Bamboo spars: the straight spine (dhaddha) and the curved bow (kamaan),
+  // with a highlight along each.
+  ctx.lineCap = 'round';
+  const spar = (wd: number, col: string) => {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = wd;
+    ctx.beginPath();
+    ctx.moveTo(0, top - size * 0.02);
+    ctx.lineTo(0, bot);
+    ctx.moveTo(-w * 1.02, midY);
+    ctx.quadraticCurveTo(0, midY - bowLift, w * 1.02, midY);
+    ctx.stroke();
+  };
+  spar(Math.max(1.2, size * 0.05), '#8a5a2b');
+  ctx.save();
+  ctx.translate(-size * 0.01, -size * 0.008);
+  spar(Math.max(0.6, size * 0.016), 'rgba(255,230,170,0.75)');
+  ctx.restore();
   // Bridle (kanni): two threads from the spine meet where the string is tied.
   if (opts.t != null) {
     ctx.strokeStyle = 'rgba(255,255,255,0.55)';
@@ -391,6 +714,20 @@ export function drawKite(
     ctx.lineTo(size * 0.06, size * 0.2);
     ctx.lineTo(0, bot * 0.7);
     ctx.stroke();
+  }
+  // A glint of sun on the paper that slides as the kite turns.
+  const gl = Math.sin(angle * 2 + (opts.t ?? 0) * 0.7);
+  if (gl > 0.2) {
+    ctx.save();
+    ctx.clip(sail);
+    const gx = gl * w * 0.6;
+    const sh = ctx.createLinearGradient(gx - size * 0.25, top, gx + size * 0.25, bot);
+    sh.addColorStop(0, 'rgba(255,255,255,0)');
+    sh.addColorStop(0.5, `rgba(255,255,255,${(0.22 * (gl - 0.2)).toFixed(3)})`);
+    sh.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sh;
+    ctx.fillRect(-w * 1.2, top, w * 2.4, bot - top);
+    ctx.restore();
   }
   if (opts.shield) {
     ctx.strokeStyle = 'rgba(120,220,255,0.9)';

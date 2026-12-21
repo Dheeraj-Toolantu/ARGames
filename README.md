@@ -73,6 +73,26 @@ Battles reward timing and string handling, not button mashing.
 
   AI rivals each have their own style.
 
+### 📱 Vertical or horizontal
+
+Settings → **Screen** has three choices:
+- 📱 **Vertical** (portrait, the default).
+- 📲 **Horizontal** (landscape: a wider view of the sky).
+- 🔄 **Auto-rotate**.
+
+The pause menu also has a one-tap **Play vertically / horizontally** switch. On Android the choice locks the screen through `@capacitor/screen-orientation`. In a browser it locks where the browser allows it (installed or fullscreen); otherwise just turn the phone. The in-game layout adapts to both: in landscape the HUD runs along the top edge, the stick and buttons sit at the sides, and the sky fills the middle.
+
+### 🎨 Look
+
+- **Kites:** paper patangs with sunlight shining through the sail, a billow that shifts as it flutters, bamboo spars (spine and curved bow) with highlights, a folded paper rim, the little *tukkal* tab, and a glint of sun as they turn.
+- **Battle sky:**
+  - layered sky gradient with horizon haze and a sun with bloom and slow rays;
+  - lit cumulus clouds, pre-rendered once per size;
+  - two ranges of hills;
+  - a shaded skyline with rooftop tanks, antennas, temple flags and lit windows (more at dusk), mist at its base;
+  - lit tree canopies, mown grass stripes and a soft vignette.
+- **Sky Map:** a game palette over the OpenStreetMap tiles (greens, bright water, warm roads, pastel 3D buildings), a sky and haze at the horizon when tilted, and a sky-and-grass backdrop while tiles load.
+
 ### First run
 
 New players get a short guided start (about 90 seconds, skippable):

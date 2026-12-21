@@ -1,6 +1,7 @@
 import maplibregl, { type StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { Zone } from './zones';
+import { gameMapStyle } from './mapstyle';
 
 /**
  * Free map stack: MapLibre GL JS (open source renderer) + OpenStreetMap data.
@@ -67,6 +68,7 @@ export function createMap(container: HTMLElement, center: { lat: number; lng: nu
   let pending: (() => void)[] = [];
   const whenReady = (fn: () => void) => (map.isStyleLoaded() ? fn() : pending.push(fn));
   map.on('style.load', () => {
+    gameMapStyle(map);
     const p = pending;
     pending = [];
     p.forEach((f) => f());

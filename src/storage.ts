@@ -1,3 +1,5 @@
+export type ScreenMode = 'portrait' | 'landscape' | 'auto';
+
 export interface Settings {
   sound: boolean;
   music: boolean;
@@ -12,6 +14,8 @@ export interface Settings {
   padOpacity: number;
   /** Battle rules: damage builds up (durability) or one clean cut wins (elimination). */
   battleRules: 'durability' | 'elimination';
+  /** Screen orientation: locked portrait (vertical), locked landscape, or follow the phone. */
+  orientation: ScreenMode;
   /** Opt-in: share a rough location so nearby players can see and challenge you. */
   showNearby: boolean;
 }
@@ -108,6 +112,7 @@ export const defaultSave = (): SaveData => ({
     padSize: 1,
     padOpacity: 0.9,
     battleRules: 'durability',
+    orientation: 'portrait',
     showNearby: false,
   },
   history: [],

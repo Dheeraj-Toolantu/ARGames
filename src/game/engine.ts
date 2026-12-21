@@ -199,7 +199,9 @@ export class Game {
   private bax = 0;
   private pRun = 0;
   private bRun = 0;
-  private orientBase: { a: number; b: number } | null = null;
+  private orientBase: { a: number; b: number; side: boolean } | null = null;
+  /** Camera heading when the gyro was last centred. */
+  private cx0 = 0;
 
   private player: KiteBody;
   private playerTail = new KiteTail();
@@ -385,15 +387,20 @@ export class Game {
   };
   private onOrient = (e: DeviceOrientationEvent) => {
     if (!this.cfg.settings.motionLook || e.alpha == null || e.beta == null) return;
-    if (!this.orientBase) this.orientBase = { a: e.alpha, b: e.beta };
+    // Held sideways, the phone's tilt axes swap: re-centre whenever the screen turns.
+    const sideways = this.W > this.H;
+    if (!this.orientBase || this.orientBase.side !== sideways) {
+      this.cx0 = this.orientBase ? this.cx : 0;
+      this.orientBase = { a: e.alpha, b: e.beta, side: sideways };
+    }
     this.gyro = true;
     let da = this.orientBase.a - e.alpha;
     if (da > 180) da -= 360;
     if (da < -180) da += 360;
-    const db = e.beta - this.orientBase.b;
     // Turning round 360° pans across the whole sky.
-    this.lookTarget.x = (da / 360) * WORLD_C;
-    this.lookTarget.y = clamp(db / 50, -0.15, 0.35);
+    this.lookTarget.x = this.cx0 + (da / 360) * WORLD_C;
+    // Tilting up looks higher (portrait only: held sideways, beta no longer means tilt).
+    this.lookTarget.y = sideways ? 0 : clamp((e.beta - this.orientBase.b) / 50, -0.15, 0.35);
   };
   private onVisibility = () => {
     if (document.hidden) this.setPaused(true);

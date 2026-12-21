@@ -1,6 +1,7 @@
 import maplibregl, { type StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { LatLng, Place, WildKite } from './spawns';
+import { gameMapStyle } from '../map/mapstyle';
 
 /**
  * The Sky Map: a tilted, player-following MapLibre map (free OpenStreetMap
@@ -54,8 +55,8 @@ export class SkyMapView {
       style: VECTOR_STYLE,
       center: [start.lng, start.lat],
       zoom: 17,
-      pitch: 50,
-      maxPitch: 70,
+      pitch: 55,
+      maxPitch: 72,
       attributionControl: { compact: true },
     });
     this.map.on('error', (e) => {
@@ -65,7 +66,10 @@ export class SkyMapView {
         this.map.setStyle(RASTER_STYLE);
       }
     });
-    this.map.on('style.load', () => this.drawRange());
+    this.map.on('style.load', () => {
+      gameMapStyle(this.map, { sky: true });
+      this.drawRange();
+    });
     // Dragging the map stops auto-follow until the player recentres.
     this.map.on('dragstart', () => this.setFollow(false));
 
