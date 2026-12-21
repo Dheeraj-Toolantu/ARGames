@@ -394,8 +394,43 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
 .meter.sky i { background: linear-gradient(90deg, #4cc9f0, #b5f0ff); }
 .pill.fuel.low { animation: pulse 0.45s infinite alternate; box-shadow: 0 0 0 2px #ff5b5b; }
 .hud .hint { z-index: 3; bottom: auto; top: calc(150px + var(--safe-top)); }
-.hud.duel .hint { top: calc(196px + var(--safe-top)); }
+.hud.duel .hint { top: calc(122px + var(--safe-top)); left: auto; right: 10px; transform: none; width: min(46vw, 200px); font-size: 13px; padding: 8px 10px; }
 /* The pad owns the bottom of the screen: the coin goal moves up under the HUD pills. */
 .hud .goal { bottom: auto; top: calc(56px + var(--safe-top)); left: auto; right: 10px; transform: none; width: min(44vw, 190px); padding: 8px 10px; }
 .hud .goal .small { font-size: 12px; }
 .hud .hand-cam { top: auto; bottom: calc(272px + var(--safe-bot)); }
+
+/* ---- combat: tension meter, damage stages, styles ---- */
+.pill.tension { display: grid; grid-template-columns: auto; gap: 4px; padding: 6px 10px; min-width: 150px; }
+.pill.tension em { font-style: normal; font-size: 12px; }
+.tmeter { position: relative; height: 10px; border-radius: 6px; overflow: visible; display: grid; grid-template-columns: 30fr 42fr 28fr; }
+.tmeter i { display: block; height: 100%; }
+.tmeter .z-slack { background: #64748b; border-radius: 6px 0 0 6px; }
+.tmeter .z-ok { background: #22c55e; }
+.tmeter .z-tight { background: #ef4444; border-radius: 0 6px 6px 0; }
+.tmeter b { position: absolute; top: -4px; width: 4px; height: 18px; margin-left: -2px; border-radius: 2px; background: #fff; box-shadow: 0 0 6px #000; transition: left 0.12s linear; }
+.pill.tension[data-z='slack'] em { color: #cbd5e1; }
+.pill.tension[data-z='optimal'] em { color: #4ade80; }
+.pill.tension[data-z='tight'] { box-shadow: 0 0 0 2px #ef4444; }
+.pill.tension[data-z='tight'] em { color: #fca5a5; }
+.pill.windfx { font-size: 13px; }
+.pill.windfx.warn { background: rgba(120, 60, 0, 0.75); border-color: #fbbf24; animation: pulse 0.6s infinite alternate; }
+.vs-cond { font-size: 11px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vs-cond.r { text-align: right; }
+.vs-cond[data-c='unstable'] { color: #fde047; }
+.vs-cond[data-c='hard'] { color: #fb923c; }
+.vs-cond[data-c='critical'] { color: #f87171; animation: pulse 0.45s infinite alternate; }
+.vs-rules { font-size: 10px; opacity: 0.75; text-align: center; white-space: nowrap; }
+.vsbar.crit { box-shadow: 0 0 0 2px #ef4444, 0 0 18px rgba(239, 68, 68, 0.6); }
+.style-pick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; width: 100%; }
+.style-chip { display: grid; gap: 3px; text-align: left; padding: 8px; border-radius: 12px; background: rgba(0, 0, 0, 0.3); border: 2px solid rgba(255, 255, 255, 0.15); color: inherit; font: inherit; cursor: pointer; }
+.style-chip b { font-size: 13px; }
+.style-chip small { font-size: 10.5px; line-height: 1.25; }
+.style-chip .plus { color: #86efac; }
+.style-chip .minus { color: #fca5a5; }
+.style-chip.on { border-color: var(--gold, #fbbf24); background: rgba(251, 191, 36, 0.15); }
+.rules-pick { display: grid; gap: 6px; justify-items: center; width: 100%; }
+.sheet-sub { margin: 4px 0 0; font-size: 15px; }
+
+.banner { max-width: 94vw; white-space: normal; text-align: center; }
+.hud.duel .banner { font-size: 17px; padding: 8px 14px; }

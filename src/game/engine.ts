@@ -7,9 +7,9 @@ import type { HandTracker } from '../input/hand';
 import { sfx, buzz } from '../audio';
 import { makeRng, clamp } from './rng';
 import { Wind, type WindSample } from './wind';
-import { emptyControl, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, type Control, type KiteBody } from './physics';
+import { angleDiff, emptyControl, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, type Control, type KiteBody } from './physics';
 import { KiteTail } from './tail';
-import { duelTick, newFighter, sawRate, segmentIntersection, type Fighter, type Pt } from './duel';
+import { cleanCutReady, conditionOf, duelTick, isStyle, newFighter, sawRate, segmentIntersection, STYLES, TENSION_LOW, tensionZone, type Condition, type DuelEvent, type Fighter, type Pt, type Style, type TensionZone } from './duel';
 import type { NetMsg } from '../net/protocol';
 import { drawGround2D, drawItem, drawKite, drawRunner, drawSky2D, drawString, makeBackdrop, type Backdrop, type ItemType } from './render';
 
@@ -34,6 +34,11 @@ export interface GameConfig {
   startPowers?: Partial<Record<PowerType, number>>;
   /** Friend Battle: the opponent (cfg.bot) is a real player on another phone. */
   net?: NetLink;
+  /** Your fighting style, and the opponent's. */
+  style?: Style;
+  botStyle?: Style;
+  /** Durability (damage builds up) or Elimination (one clean cut wins). */
+  rules?: 'durability' | 'elimination';
 }
 
 /** Link to a friend's phone. The host runs the authoritative duel. */
@@ -67,6 +72,31 @@ export interface Hud {
   wind: WindSample;
   /** Air fuel 0..1. */
   fuel: number;
+  /** String tension 0..1 and its zone. */
+  tension2: number;
+  tensionZone: TensionZone;
+  /** Damage 0..100 and condition, for you and the opponent. */
+  myDamage: number;
+  myCondition: Condition;
+  foeDamage: number;
+  foeCondition: Condition;
+  /** A clean CUT is on right now (counter opening, or the foe is critical). */
+  cleanCut: boolean;
+  /** Seconds left of your counterattack opening. */
+  opening: number;
+  /** The opponent is winding up a strike at you. */
+  incoming: boolean;
+  /** You are over-extended (missed strike or rushed cut). */
+  overext: boolean;
+  /** You are upwind of / above the opponent. */
+  windEdge: boolean;
+  /** Rough air at your kite (0..1). */
+  rough: number;
+  /** A sudden gust: -1/1 = coming from that side soon, 0 = none; gustNow = blowing. */
+  gustSoon: number;
+  gustNow: boolean;
+  style: Style;
+  rules: 'durability' | 'elimination';
   /** Which way the view faces, degrees (0 = where the battle started). */
   heading: number;
   running: boolean;
@@ -134,6 +164,13 @@ export const WORLD_C = 4;
 export const wrapC = (d: number) => d - WORLD_C * Math.round(d / WORLD_C);
 /** How fast flyers run (world units per second). */
 const RUN = 0.5;
+/** Nose swing (radians per second) that counts as a quick turn. */
+/** Nose swing (rad/s) that counts as a quick turn, if it starts suddenly. */
+const QUICK_TURN_RATE = 2.9;
+/** The swing must build up within this long (circling round and round is not a quick turn). */
+const QUICK_TURN_WINDOW = 0.3;
+const DUEL_EVENTS: DuelEvent[] = ['clean-cut', 'rushed-cut', 'strike-hit', 'strike-dodged', 'dodged', 'strike-start'];
+const isDuelEvent = (e: unknown): e is DuelEvent => DUEL_EVENTS.includes(e as DuelEvent);
 const KITE_RADIUS = 0.055;
 
 export class Game {
@@ -171,7 +208,7 @@ export class Game {
   private botDef: KiteDef | null = null;
   private pf: Fighter;
   private bf: Fighter | null = null;
-  private botBrain = { side: 1, flipIn: 2, aim: { x: 0, y: 0 }, shieldUsed: false, cutDelay: 0, dheel: 0, lane: 1, laneIn: 6, flee: 0 };
+  private botBrain = { side: 1, flipIn: 2, aim: { x: 0, y: 0 }, shieldUsed: false, cutDelay: 0, dheel: 0, lane: 1, laneIn: 6, flee: 0, attackIn: 2, pull: 0, reacted: false, dodgeIn: 0 };
   private free: FreeKite[] = [];
   private crossPt: Pt | null = null;
   private sawEdge = 0;
@@ -200,6 +237,9 @@ export class Game {
   private astraQueued = false;
   private padPrev: boolean[] = [];
   private astra = 0;
+  private myEdge = 1;
+  private roughNow = 0;
+  private turns = { p: { h: 0, rate: 0, cd: 0, dir: 0, calm: 0 }, b: { h: 0, rate: 0, cd: 0, dir: 0, calm: 0 } };
   private astraOn = 0;
   private emptyWarned = false;
 
@@ -234,7 +274,7 @@ export class Game {
     this.ctx = canvas.getContext('2d')!;
     this.rng = makeRng(cfg.seed);
     this.wind = new Wind(cfg.level.wind, cfg.seed);
-    this.bd = makeBackdrop(cfg.seed + cfg.level.id, WORLD_C);
+    this.bd = makeBackdrop(cfg.seed + cfg.level.id, WORLD_C, cfg.net?.role === 'guest');
     this.timeLeft = cfg.duration;
     this.resize();
     if (cfg.net) {
@@ -245,12 +285,12 @@ export class Game {
       this.bax = this.aspect * 0.28;
     }
     this.player = newKite(this.playerAnchor(), 1.15);
-    this.pf = newFighter(cfg.kite.stringControl);
+    this.pf = newFighter(cfg.kite.stringControl, cfg.style ?? 'tactical');
     if (cfg.bot) {
       this.botDef = cfg.botKite ?? kiteById(cfg.bot.kite);
       this.bot = newKite(this.botAnchor(), 1.15);
       this.bot.x += 0.1;
-      this.bf = newFighter(this.botDef.stringControl);
+      this.bf = newFighter(this.botDef.stringControl, isStyle(cfg.botStyle) ? cfg.botStyle : 'tactical');
     }
     for (const [k, v] of Object.entries(cfg.startPowers ?? {})) this.powers[k as PowerType] = v ?? 0;
     this.bind();
@@ -695,11 +735,19 @@ export class Game {
 
     const c = this.gatherControl();
     const pa = this.playerAnchor();
-    const mods = { speed: this.active.speed > 0 ? 1.5 : 1, sensitivity: this.cfg.settings.sensitivity };
+    const mods = {
+      speed: this.active.speed > 0 ? 1.5 : 1,
+      sensitivity: this.cfg.settings.sensitivity,
+      fuel: this.bot ? STYLES[this.pf.style].fuel : 1,
+      damage: this.bot ? 100 - this.pf.hp : 0,
+      rough: this.rough(this.player),
+    };
+    this.roughNow = mods.rough;
     this.astraOn = Math.max(0, this.astraOn - dt);
     if (this.astraOn > 0) mods.speed *= 1.15;
     const ev = stepKite(this.player, this.cfg.kite, c, this.windNow, pa, dt, mods, this.bounds());
     this.runFlyers(dt);
+    this.conditionFx(dt);
     this.pf.slack = this.player.slack;
     if (ev.dived) {
       this.pf.evade = 0.4;
@@ -786,7 +834,7 @@ export class Game {
     const skill = def.skill;
 
     // Rivals move about the 360° field: they stand beside you to fight, switch sides,
-    // roam when you are far away, and run off when they are losing, so you have to chase.
+    // and run off when they are losing, so you have to chase.
     const gap = wrapC(this.pax - this.bax);
     brain.laneIn -= dt;
     if (brain.laneIn <= 0) {
@@ -816,14 +864,13 @@ export class Game {
       brain.flipIn = 1.2 + this.rng() * (2.4 - skill * 1.2);
     }
     // Aim at a point across the player's string so the two strings cross,
-    // sweeping side to side to "saw".
+    // sweeping side to side to make the strings slide.
     let aim: Pt;
     const p = this.player;
-    const evade = bf.hp < this.pf.hp - 25 && this.rng() < 0.5;
     const orb = bot.fuel < 0.3 ? this.nearestFuel(bot) : null;
     if (orb) {
       aim = { x: bot.x + wrapC(orb.x - bot.x), y: orb.y };
-    } else if (p.crashed > 0 || evade || brain.flee > 0) {
+    } else if (p.crashed > 0 || brain.flee > 0) {
       aim = { x: ba.x - 0.15 + Math.sin(this.t * 0.7) * 0.2, y: ba.y + 0.85 };
     } else {
       const along = 0.55 + 0.15 * Math.sin(this.t * 0.9);
@@ -843,30 +890,117 @@ export class Game {
     brain.aim.x += (aim.x - brain.aim.x) * react;
     brain.aim.y += (aim.y - brain.aim.y) * react;
 
-    // Losing the saw? Skilled rivals let the line out (Dheel) or dive away.
-    const losing = this.crossPt != null && this.sawEdge > 0.3;
-    if (losing && !brain.dheel && this.rng() < skill * dt * 1.5) brain.dheel = 0.6 + this.rng() * 0.6;
+    const crossing = this.crossPt != null;
+    // Losing the saw? Skilled rivals let the line out (Dheel).
+    const losing = crossing && this.sawEdge > 0.3;
+    if (losing && !brain.dheel && this.rng() < skill * dt * 1.2) brain.dheel = 0.5 + this.rng() * 0.5;
     brain.dheel = Math.max(0, brain.dheel - dt);
+    // Attacks come in short pulls (a strike), not a constant pull: a long pull
+    // winds the string too tight.
+    brain.attackIn -= dt;
+    if (crossing && brain.attackIn <= 0 && bf.overext <= 0 && brain.dheel <= 0) {
+      brain.pull = 0.35 + skill * 0.2;
+      brain.attackIn = 2.6 - skill * 1.4 + this.rng() * 1.2;
+    }
+    // Skilled rivals feather the string between fights to keep its tension optimal.
+    if (!crossing && brain.dheel <= 0 && bot.tension < TENSION_LOW - 0.02 && this.rng() < skill * dt * 4) brain.pull = Math.max(brain.pull, 0.18);
+    brain.pull = Math.max(0, brain.pull - dt);
+    // Seeing your strike coming, a skilled rival quick-turns out of the way.
+    if (this.pf.strike > 0 && !brain.reacted) {
+      brain.reacted = true;
+      if (this.rng() < skill * 0.85) brain.dodgeIn = 0.05 + (1 - skill) * 0.2;
+    }
+    if (this.pf.strike <= 0) brain.reacted = false;
+    if (brain.dodgeIn > 0) {
+      brain.dodgeIn -= dt;
+      if (brain.dodgeIn <= 0) this.quickTurn('b', bot, bf);
+    }
     const ctl: Control = {
       target: { x: brain.aim.x, y: brain.aim.y },
       steerX: 0,
       steerY: 0,
       jump: bot.y < this.cy + 0.3 && this.rng() < 0.08,
-      boost: this.crossPt != null && brain.dheel <= 0 && this.rng() < skill,
+      boost: brain.pull > 0,
       dheel: brain.dheel > 0,
-      dive: losing && this.pf.cutCooldown <= 0.2 && this.rng() < skill * dt * 0.8,
+      dive: false,
     };
     const scale = 0.55 + skill * 0.45;
-    const bev = stepKite(bot, this.botDef!, ctl, this.windNow, ba, dt, { speed: scale, sensitivity: 1 }, this.bounds());
+    const bev = stepKite(bot, this.botDef!, ctl, this.windNow, ba, dt, { speed: scale, sensitivity: 1, fuel: STYLES[bf.style].fuel, damage: 100 - bf.hp, rough: this.rough(bot) }, this.bounds());
     bf.slack = bot.slack;
+    bf.tension = bot.tension;
+    bf.pulling = bot.pulling;
     if (bev.dived) bf.evade = 0.4;
 
-    // Defensive shield once per match when losing a saw fight.
-    if (!brain.shieldUsed && this.crossPt && bf.hp < 45 && this.rng() < skill * 0.05) {
+    // Defensive shield once per match when in trouble.
+    if (!brain.shieldUsed && crossing && bf.hp < 40 && this.rng() < skill * 0.05) {
       brain.shieldUsed = true;
       bf.shield = 3;
       this.onToast(`${def.name} raised a shield!`);
     }
+  }
+
+  /** A quick turn: the kite whips round and slips out of a strike or cut. */
+  private quickTurn(who: 'p' | 'b', k: KiteBody, f: Fighter) {
+    const tr = this.turns[who];
+    if (tr.cd > 0 || k.crashed > 0) return;
+    tr.cd = 1;
+    f.evade = Math.max(f.evade, 0.32);
+    if (who === 'b') {
+      const dir = this.rng() < 0.5 ? -1 : 1;
+      k.heading += dir * 1.3;
+      k.vx += dir * 0.7;
+    }
+    this.burst(k.x, k.y, 6, 'rgba(160,230,255,0.85)', 0.005);
+  }
+
+  /** Watches how fast each kite's nose swings: a fast enough swing is a quick turn. */
+  private trackTurn(who: 'p' | 'b', k: KiteBody, f: Fighter, dt: number) {
+    const tr = this.turns[who];
+    tr.cd = Math.max(0, tr.cd - dt);
+    const d = angleDiff(k.heading, tr.h);
+    tr.h = k.heading;
+    tr.rate += (Math.abs(d) / dt - tr.rate) * Math.min(1, dt * 12);
+    // Remember when the nose was last steady or swinging the other way.
+    const dir = Math.sign(d);
+    if (tr.rate < 1.2 || (dir !== 0 && dir !== tr.dir)) tr.calm = this.t;
+    if (dir !== 0) tr.dir = dir;
+    if (tr.rate > QUICK_TURN_RATE && this.t - tr.calm < QUICK_TURN_WINDOW && tr.cd <= 0 && k.crashed <= 0) {
+      this.quickTurn(who, k, f);
+      if (who === 'p' && this.bf && this.bf.strike > 0) this.floatText(k.x, k.y + 0.08, '↺ Quick turn!', '#a0e7ff');
+    }
+  }
+
+  /** Rough air: just above rooftops, and close to the ground. */
+  private rough(k: KiteBody): number {
+    if (k.crashed > 0) return 0;
+    const yRel = k.y - this.cy;
+    let r = yRel < 0.26 ? ((0.26 - yRel) / 0.26) * 0.5 : 0;
+    if (this.cfg.mode !== 'ar') {
+      const top = this.skyline(k.x);
+      if (top > 0 && yRel < top + 0.17) r = Math.max(r, clamp(1 - (yRel - top) / 0.17, 0, 1));
+    }
+    return r * (0.55 + this.cfg.level.wind.turbulence * 0.6);
+  }
+
+  /** Height of the skyline under world x (view-heights above the bottom of the view). */
+  private skyline(x: number): number {
+    const C = WORLD_C;
+    const u = ((x % C) + C) % C;
+    let top = 0;
+    for (const b of this.bd.buildings) {
+      const rel = (((u - b.x) % C) + C) % C;
+      if (rel <= b.w) top = Math.max(top, 0.14 + b.h);
+    }
+    return top;
+  }
+
+  /** Wind and height advantage: being upwind of, or above, the other kite. */
+  private edgeOf(att: KiteBody, def: KiteBody): number {
+    let e = 1;
+    const wx = this.windNow.x;
+    if (Math.abs(wx) > 0.05 && wrapC(def.x - att.x) * Math.sign(wx) > 0.04) e += 0.12;
+    if (att.y - def.y > 0.06) e += 0.1;
+    return e;
   }
 
   private updateDuel(dt: number) {
@@ -882,56 +1016,91 @@ export class Game {
     this.crossPt = alive ? segmentIntersection(pa, this.player, ba, this.bot) : null;
     const crossing = this.crossPt != null;
     this.pf.speedMod = (this.active.speed > 0 ? 1.4 : 1) * (this.astraOn > 0 ? 1.8 : 1);
+    this.pf.tension = this.player.tension;
+    this.pf.pulling = this.player.pulling;
+    this.pf.slack = this.player.slack;
+    this.trackTurn('p', this.player, this.pf, dt);
+    if (!this.cfg.net) this.trackTurn('b', this.bot, this.bf, dt);
+    const aEdge = this.edgeOf(this.player, this.bot);
+    const bEdge = this.edgeOf(this.bot, this.player);
+    this.myEdge = aEdge;
     if (crossing) {
       // Who is sawing harder right now? Drives the saw marker colour and the HUD tip.
-      const mine = sawRate(speedOf(this.player), this.pf, this.bf);
-      const theirs = sawRate(this.remote?.sp ?? speedOf(this.bot), this.bf, this.pf);
+      const mine = sawRate(speedOf(this.player), this.pf, this.bf, aEdge);
+      const theirs = sawRate(this.remote?.sp ?? speedOf(this.bot), this.bf, this.pf, bEdge);
       const edge = mine + theirs > 0 ? (mine - theirs) / (mine + theirs) : 0;
       this.sawEdge += (edge - this.sawEdge) * Math.min(1, dt * 6);
     } else this.sawEdge = 0;
-    if (this.cfg.net) return this.updateNetDuel(dt, wantCut, crossing);
-    // Lower-skill bots saw more gently so new players can learn.
-    this.bf.speedMod = 0.55 + 0.45 * this.cfg.bot!.skill;
+    if (this.cfg.net) return this.updateNetDuel(dt, wantCut, crossing, aEdge, bEdge);
+    // Lower-skill bots hit more gently so new players can learn.
+    const skill = this.cfg.bot!.skill;
+    this.bf.speedMod = 0.55 + 0.45 * skill;
+    // The bot cuts when it has earned a clean cut (after a short reaction), and
+    // only rarely rushes one.
     let botCut = false;
-    if (crossing) {
-      this.botBrain.cutDelay -= dt;
-      if (this.botBrain.cutDelay <= 0 && this.rng() < this.cfg.bot!.skill * dt * 2.2) {
-        botCut = true;
-        this.botBrain.cutDelay = 1.5 - this.cfg.bot!.skill;
+    const brain = this.botBrain;
+    if (cleanCutReady(this.bf, this.pf, crossing)) {
+      brain.cutDelay = brain.cutDelay > 0 ? brain.cutDelay - dt : 0.12 + (1 - skill) * 0.5;
+      if (brain.cutDelay <= dt) {
+        botCut = this.rng() < 0.4 + skill * 0.6;
+        brain.cutDelay = 0;
       }
+    } else {
+      brain.cutDelay = 0;
+      botCut = crossing && this.rng() < (1 - skill) * dt * 0.25;
     }
-    const res = duelTick(this.pf, this.bf, { crossing, aSpeed: speedOf(this.player), bSpeed: speedOf(this.bot), aCut: wantCut, bCut: botCut }, dt);
+    const res = duelTick(this.pf, this.bf, { crossing, aSpeed: speedOf(this.player), bSpeed: speedOf(this.bot), aCut: wantCut, bCut: botCut, aEdge, bEdge, elim: this.cfg.rules === 'elimination' }, dt);
     this.charge(res.bDamage * 0.011 + (res.aCutLanded ? 0.1 : 0));
-    if (crossing && this.crossPt) {
-      if (this.rng() < 0.5) {
-        this.particles.push({ x: this.crossPt.x, y: this.crossPt.y, vx: (this.rng() - 0.5) * 0.6, vy: (this.rng() - 0.3) * 0.6, life: 0.3, max: 0.3, color: '#fff7b0', size: 0.006 });
-      }
-      if (this.rng() < 0.15) sfx.saw();
-    }
-    this.duelEffects(wantCut, crossing, res.aCutLanded, res.bCutLanded, res.winner);
+    this.sparks(crossing);
+    this.duelEffects(wantCut, crossing, res.aEvents, res.bEvents, res.winner);
   }
 
-  private duelEffects(wantCut: boolean, crossing: boolean, aCutLanded: boolean, bCutLanded: boolean, winner: 'a' | 'b' | null) {
+  private duelEffects(wantCut: boolean, crossing: boolean, aEv: DuelEvent[], bEv: DuelEvent[], winner: 'a' | 'b' | null) {
     if (!this.bot) return;
     if (wantCut && !crossing) this.onToast('Cross strings first, then CUT!');
-    const res = { aCutLanded, bCutLanded, winner };
-    if (res.aCutLanded) {
-      sfx.cut();
-      buzz(60, this.cfg.settings.vibration);
-      if (this.crossPt) this.burst(this.crossPt.x, this.crossPt.y, 18, '#ffe066', 0.01);
+    const at = this.crossPt ?? { x: this.player.x, y: this.player.y };
+    const name = this.cfg.bot?.name ?? 'Rival';
+    for (const e of aEv) {
+      if (e === 'clean-cut') {
+        sfx.cut();
+        buzz(60, this.cfg.settings.vibration);
+        this.burst(at.x, at.y, 22, '#ffe066', 0.011);
+        this.floatText(at.x, at.y + 0.06, '✂️ CLEAN CUT!', '#ffe066');
+      } else if (e === 'rushed-cut') {
+        this.floatText(at.x, at.y + 0.06, 'Rushed cut: wait for an opening', '#ffb3b3');
+      } else if (e === 'strike-hit') {
+        sfx.saw();
+        buzz(25, this.cfg.settings.vibration);
+        this.burst(at.x, at.y, 10, '#fff2a8', 0.008);
+        this.floatText(at.x, at.y + 0.06, '💥 Strike!', '#fff2a8');
+      } else if (e === 'strike-dodged') {
+        this.floatText(at.x, at.y + 0.06, `${name} dodged! Recover`, '#ffb3b3');
+      } else if (e === 'dodged') {
+        sfx.power();
+        buzz([15, 30, 15], this.cfg.settings.vibration);
+        this.floatText(this.player.x, this.player.y + 0.1, '↺ Dodged! CUT NOW!', '#7dffb0');
+      }
     }
-    if (res.bCutLanded) {
-      sfx.cut();
-      if (this.crossPt) this.burst(this.crossPt.x, this.crossPt.y, 12, '#ff6b6b', 0.008);
+    for (const e of bEv) {
+      if (e === 'clean-cut') {
+        sfx.cut();
+        this.burst(at.x, at.y, 14, '#ff6b6b', 0.009);
+        this.floatText(at.x, at.y + 0.06, `${name} cut you!`, '#ff8080');
+      } else if (e === 'strike-hit') {
+        buzz(20, this.cfg.settings.vibration);
+        this.burst(at.x, at.y, 8, '#ff9b9b', 0.007);
+      } else if (e === 'strike-dodged') {
+        this.floatText(this.bot.x, this.bot.y + 0.1, `${name} over-extended!`, '#7dffb0');
+      }
     }
-    if (res.winner === 'a') {
+    if (winner === 'a') {
       this.free.push({ body: this.bot, def: this.botDef!, spin: 2.5, t: 0 });
       this.bot = null;
       this.score += 500 + Math.round(this.pf.hp * 5);
       this.floatText(this.player.x, this.player.y + 0.1, 'KITE CUT! +500', '#ffe066');
       sfx.win();
       this.finish(true, 'cut', 2.2);
-    } else if (res.winner === 'b') {
+    } else if (winner === 'b') {
       this.free.push({ body: this.player, def: this.cfg.kite, spin: -2.5, t: 0 });
       sfx.lose();
       this.finish(false, 'was-cut', 2.2);
@@ -980,7 +1149,8 @@ export class Game {
       const pa = this.playerAnchor();
       const p = this.player;
       const r3 = (v: number) => Math.round(v * 1000) / 1000;
-      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: (this.active.speed > 0 ? 1 : 0) | (this.astraOn > 0 ? 2 : 0), md: (p.slack ? 1 : 0) | (p.diving > 0 ? 2 : 0), ax: r3(this.pax) });
+      const evading = p.diving > 0 || this.pf.evade > 0;
+      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: (this.active.speed > 0 ? 1 : 0) | (this.astraOn > 0 ? 2 : 0), md: (p.slack ? 1 : 0) | (evading ? 2 : 0) | (p.pulling ? 4 : 0), ax: r3(this.pax) });
     }
   }
 
@@ -1011,10 +1181,12 @@ export class Game {
     bot.vy = r.vy;
     bot.angle = -r.a;
     bot.tension = r.tn;
+    bot.slack = !!((r.md ?? 0) & 1);
+    bot.pulling = !!((r.md ?? 0) & 4);
     bot.crashed = Math.max(0, r.cr - age);
   }
 
-  private updateNetDuel(dt: number, wantCut: boolean, crossing: boolean) {
+  private updateNetDuel(dt: number, wantCut: boolean, crossing: boolean, aEdge: number, bEdge: number) {
     const net = this.cfg.net!;
     const bf = this.bf!;
     const bot = this.bot!;
@@ -1024,9 +1196,14 @@ export class Game {
         if (this.pf.cutCooldown <= 0) net.send({ t: 'cut' });
         if (!crossing) this.onToast('Cross strings first, then CUT!');
       }
-      this.pf.cutCooldown = Math.max(0, this.pf.cutCooldown - dt);
-      this.pf.shield = Math.max(0, this.pf.shield - dt);
-      bf.shield = Math.max(0, bf.shield - dt);
+      for (const f of [this.pf, bf]) {
+        f.cutCooldown = Math.max(0, f.cutCooldown - dt);
+        f.shield = Math.max(0, f.shield - dt);
+        f.opening = Math.max(0, f.opening - dt);
+        f.strike = Math.max(0, f.strike - dt);
+        f.overext = Math.max(0, f.overext - dt);
+      }
+      this.pf.evade = Math.max(0, this.pf.evade - dt);
       this.sparks(crossing);
       return;
     }
@@ -1034,24 +1211,48 @@ export class Game {
     const md = this.remote?.md ?? 0;
     bf.speedMod = (pw & 1 ? 1.4 : 1) * (pw & 2 ? 1.8 : 1);
     bf.slack = !!(md & 1);
+    bf.pulling = !!(md & 4);
+    bf.tension = bot.tension;
     if (md & 2) bf.evade = Math.max(bf.evade, 0.12);
     const bCut = this.remoteCut;
     this.remoteCut = false;
-    const res = duelTick(this.pf, bf, { crossing, aSpeed: speedOf(this.player), bSpeed: this.remote?.sp ?? speedOf(bot), aCut: wantCut, bCut }, dt);
+    const res = duelTick(this.pf, bf, { crossing, aSpeed: speedOf(this.player), bSpeed: this.remote?.sp ?? speedOf(bot), aCut: wantCut, bCut, aEdge, bEdge, elim: this.cfg.rules === 'elimination' }, dt);
     this.charge(res.bDamage * 0.011 + (res.aCutLanded ? 0.1 : 0));
     this.sparks(crossing);
     let w: 'a' | 'b' | 'draw' | null = res.winner;
     if (!w && this.timeLeft <= 0) w = Math.abs(this.pf.hp - bf.hp) < 0.5 ? 'draw' : this.pf.hp > bf.hp ? 'a' : 'b';
     this.duelSendIn -= dt;
     const ev = res.aCutLanded ? 'a' : res.bCutLanded ? 'b' : null;
-    if (this.duelSendIn <= 0 || ev || w) {
+    const events = res.aEvents.length || res.bEvents.length;
+    if (this.duelSendIn <= 0 || ev || w || events) {
       this.duelSendIn = 0.05;
       const r1 = (v: number) => Math.round(v * 10) / 10;
-      net.send({ t: 'duel', ahp: r1(this.pf.hp), bhp: r1(bf.hp), ash: r1(this.pf.shield), bsh: r1(bf.shield), acl: r1(this.pf.cutCooldown), bcl: r1(bf.cutCooldown), w, ev, tl: r1(this.timeLeft) });
+      const r2 = (v: number) => Math.round(v * 100) / 100;
+      net.send({
+        t: 'duel',
+        ahp: r1(this.pf.hp),
+        bhp: r1(bf.hp),
+        ash: r1(this.pf.shield),
+        bsh: r1(bf.shield),
+        acl: r1(this.pf.cutCooldown),
+        bcl: r1(bf.cutCooldown),
+        w,
+        ev,
+        tl: r1(this.timeLeft),
+        ht: r2(this.t),
+        ao: r2(this.pf.opening),
+        bo: r2(bf.opening),
+        aw: r2(this.pf.strike),
+        bw: r2(bf.strike),
+        ae: r2(this.pf.overext),
+        be: r2(bf.overext),
+        ea: res.aEvents.length ? res.aEvents : undefined,
+        eb: res.bEvents.length ? res.bEvents : undefined,
+      });
     }
     if (w === 'draw') this.finishDraw();
     else if (w && !res.winner) this.finish(w === 'a', 'timeout', 0.8);
-    else this.duelEffects(wantCut, crossing, res.aCutLanded, res.bCutLanded, res.winner);
+    else this.duelEffects(wantCut, crossing, res.aEvents, res.bEvents, res.winner);
   }
 
   /** Guest: adopt the host's duel state. The host is "a"; we are "b". */
@@ -1064,6 +1265,14 @@ export class Game {
     this.bf.shield = m.ash;
     this.pf.cutCooldown = m.bcl;
     this.bf.cutCooldown = m.acl;
+    this.pf.opening = m.bo ?? 0;
+    this.bf.opening = m.ao ?? 0;
+    this.pf.strike = m.bw ?? 0;
+    this.bf.strike = m.aw ?? 0;
+    this.pf.overext = m.be ?? 0;
+    this.bf.overext = m.ae ?? 0;
+    // Keep the match clock (and so the wind and gusts) in step with the host's.
+    if (m.ht != null && Math.abs(this.t - m.ht) > 0.12) this.t = m.ht;
     if (Math.abs(this.timeLeft - m.tl) > 1) this.timeLeft = m.tl;
     if (m.w === 'draw') return this.finishDraw();
     const flip = (x: 'a' | 'b' | null) => (x === 'a' ? 'b' : x === 'b' ? 'a' : null);
@@ -1072,8 +1281,9 @@ export class Game {
       this.finish(winner === 'a', 'timeout', 0.8);
       return;
     }
-    const ev = flip(m.ev);
-    this.duelEffects(false, this.crossPt != null, ev === 'a' || (winner === 'a'), ev === 'b' || (winner === 'b'), winner);
+    const mine = (m.eb ?? []).filter(isDuelEvent);
+    const theirs = (m.ea ?? []).filter(isDuelEvent);
+    this.duelEffects(false, this.crossPt != null, mine, theirs, winner);
   }
 
   private finishDraw() {
@@ -1304,16 +1514,23 @@ export class Game {
     if (this.endResult?.reason !== 'was-cut') {
       // In 2D the string starts at the flyer's raised hand.
       const handY = ar ? this.sy(pa.y) : H * 0.875;
-      drawString(ctx, this.sxRel(this.player.x, pa.x), handY, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2, this.player.tension, this.astraOn > 0 ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.5, H * 0.002) * (this.astraOn > 0 ? 1.6 : 1), {
+      const striking = this.pf.strike > 0;
+      drawString(ctx, this.sxRel(this.player.x, pa.x), handY, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2, this.player.tension, this.astraOn > 0 || striking ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.5, H * 0.002) * (this.astraOn > 0 || striking ? 1.6 : 1), {
         slack: this.player.slack,
         windX: this.windNow.x,
-        glow: this.astraOn > 0 ? '#ff7b00' : undefined,
+        glow: this.astraOn > 0 || striking ? '#ff7b00' : undefined,
       });
     }
     if (this.bot) {
       const ba = this.botAnchor();
       const bs = this.cfg.net ? !!((this.remote?.md ?? 0) & 1) : this.bot.slack;
-      drawString(ctx, this.sxRel(this.bot.x, ba.x), ar ? this.sy(ba.y) : H * 0.875, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2, this.bot.tension, 'rgba(255,90,90,0.95)', Math.max(1.5, H * 0.002), { slack: bs, windX: this.windNow.x });
+      // A rival's strike winding up shows as a glowing, thicker string: your cue to quick-turn.
+      const theyStrike = (this.bf?.strike ?? 0) > 0;
+      drawString(ctx, this.sxRel(this.bot.x, ba.x), ar ? this.sy(ba.y) : H * 0.875, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2, this.bot.tension, theyStrike ? 'rgba(255,60,60,1)' : 'rgba(255,90,90,0.95)', Math.max(1.5, H * 0.002) * (theyStrike ? 2 : 1), {
+        slack: bs,
+        windX: this.windNow.x,
+        glow: theyStrike ? '#ff2020' : undefined,
+      });
     }
     // Kites
     for (const f of this.free) {
@@ -1379,8 +1596,18 @@ export class Game {
       const y = this.sy(this.crossPt.y);
       // Green = you're winning the saw, red = you're losing it.
       const e = this.sawEdge;
-      const col = e > 0.12 ? '80,230,120' : e < -0.12 ? '255,80,80' : '255,240,120';
-      const r = H * (0.026 + Math.sin(this.t * 20) * 0.004);
+      const clean = !!this.bf && cleanCutReady(this.pf, this.bf, true);
+      const col = clean ? '60,255,140' : e > 0.12 ? '80,230,120' : e < -0.12 ? '255,80,80' : '255,240,120';
+      const r = H * (clean ? 0.04 + Math.sin(this.t * 14) * 0.008 : 0.026 + Math.sin(this.t * 20) * 0.004);
+      if (clean) {
+        ctx.font = `900 ${Math.round(H * 0.03)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+        ctx.strokeText('✂️ CUT!', x, y - r * 1.6);
+        ctx.fillStyle = '#7dffb0';
+        ctx.fillText('✂️ CUT!', x, y - r * 1.6);
+      }
       const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 2.6);
       glow.addColorStop(0, `rgba(${col},0.55)`);
       glow.addColorStop(1, `rgba(${col},0)`);
@@ -1426,6 +1653,29 @@ export class Game {
         ctx.fill();
         ctx.globalAlpha = 1;
       }
+    }
+
+    // A gust is coming: wind arrows on the side it blows from.
+    const gs = this.gustSoonDir();
+    if (gs) {
+      const from = gs > 0 ? 0 : W;
+      ctx.save();
+      ctx.globalAlpha = 0.55 + Math.sin(this.t * 12) * 0.35;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(2, H * 0.004);
+      for (let i = 0; i < 3; i++) {
+        const yy = H * (0.35 + i * 0.08);
+        const x0 = from + gs * H * 0.02;
+        const x1 = x0 + gs * H * 0.07;
+        ctx.beginPath();
+        ctx.moveTo(x0, yy);
+        ctx.lineTo(x1, yy);
+        ctx.lineTo(x1 - gs * H * 0.02, yy - H * 0.015);
+        ctx.moveTo(x1, yy);
+        ctx.lineTo(x1 - gs * H * 0.02, yy + H * 0.015);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Off-screen kites: an arrow on the screen edge, with how far round to turn.
@@ -1517,6 +1767,31 @@ export class Game {
     }
   }
 
+  /** Smoke from badly damaged kites, swirls in rough air. */
+  private conditionFx(dt: number) {
+    const fx = (k: KiteBody | null, dmg: number) => {
+      if (!k || k.crashed > 0) return;
+      const rate = dmg >= 75 ? 14 : dmg >= 50 ? 5 : 0;
+      if (rate && this.rng() < rate * dt) {
+        const c = dmg >= 75 ? 'rgba(70,70,70,0.6)' : 'rgba(140,140,140,0.45)';
+        this.particles.push({ x: k.x + (this.rng() - 0.5) * 0.03, y: k.y - 0.03, vx: -this.windNow.x * 0.3, vy: 0.08, life: 0.9, max: 0.9, color: c, size: 0.008 + this.rng() * 0.006 });
+      }
+    };
+    fx(this.player, 100 - this.pf.hp);
+    if (this.bf) fx(this.bot, 100 - this.bf.hp);
+    if (this.roughNow > 0.35 && this.rng() < this.roughNow * dt * 10 && !this.cfg.settings.lowPower) {
+      const k = this.player;
+      this.particles.push({ x: k.x + (this.rng() - 0.5) * 0.12, y: k.y + (this.rng() - 0.5) * 0.08, vx: (this.rng() - 0.5) * 0.4, vy: (this.rng() - 0.5) * 0.4, life: 0.5, max: 0.5, color: 'rgba(255,255,255,0.55)', size: 0.004 });
+    }
+  }
+
+  private gustSoonDir(): number {
+    const g = this.wind.gustSoon(this.t);
+    if (!g) return 0;
+    const dir = Math.sign(g.x);
+    return this.cfg.net?.role === 'guest' ? -dir : dir;
+  }
+
   private emitHud() {
     this.onHud({
       score: this.score,
@@ -1525,7 +1800,23 @@ export class Game {
       timeLeft: Math.max(0, this.timeLeft),
       wind: this.windNow,
       fuel: this.player.fuel,
-      heading: Math.round((((this.cx / WORLD_C) * 360) % 360 + 360) % 360),
+      tension2: this.player.tension,
+      tensionZone: tensionZone(this.player.tension),
+      myDamage: 100 - this.pf.hp,
+      myCondition: conditionOf(100 - this.pf.hp),
+      foeDamage: 100 - (this.bf?.hp ?? 100),
+      foeCondition: conditionOf(100 - (this.bf?.hp ?? 100)),
+      cleanCut: !!this.bf && cleanCutReady(this.pf, this.bf, this.crossPt != null),
+      opening: this.pf.opening,
+      incoming: (this.bf?.strike ?? 0) > 0,
+      overext: this.pf.overext > 0,
+      windEdge: this.myEdge > 1.05 && this.crossPt != null,
+      rough: this.roughNow,
+      gustSoon: this.gustSoonDir(),
+      gustNow: this.windNow.gust != null,
+      style: this.pf.style,
+      rules: this.cfg.rules ?? 'durability',
+      heading: Math.round(((((this.cfg.net?.role === 'guest' ? -this.cx : this.cx) / WORLD_C) * 360) % 360 + 360) % 360),
       running: Math.abs(this.pRun) > 0.12,
       astra: this.astra,
       astraOn: this.astraOn,

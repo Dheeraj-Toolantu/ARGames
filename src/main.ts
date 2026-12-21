@@ -2,6 +2,7 @@ import './ui/styles.css';
 import { AVATARS, BOTS, KITES, LEVELS, kiteById, type BotDef, type LevelDef } from './data';
 import { isLevelUnlocked, levelOf, loadSave, starsFor, writeSave, type SaveData } from './storage';
 import { Game, type GameResult, type Hud, type PowerType } from './game/engine';
+import { CONDITIONS, STYLES, isStyle, type Style } from './game/duel';
 import { kitePreview } from './game/render';
 import { attachVideo, openCamera, stopStream } from './ar/camera';
 import { SceneAnalyzer } from './ar/scene';
@@ -429,10 +430,13 @@ function kiteScreen(back: () => void, then?: () => void) {
     <h2 class="center" id="kname"></h2>
     <div class="card stack" id="stats" style="margin:12px 0"></div>
     <div class="kite-thumbs" id="thumbs"></div>
+    <h3 class="sheet-sub" style="margin-top:14px">Fighting style</h3>
+    ${stylePickerHtml()}
     <div style="margin-top:16px"><button class="btn block" id="act"></button></div>`,
     { keepCamera: keep },
   );
   onBack(back);
+  bindStylePicker(app);
   const render = () => {
     const k = KITES[idx];
     const owned = S.save.unlockedKites.includes(k.id);
@@ -505,6 +509,8 @@ interface PlayOpts {
   quick?: boolean;
   /** Coach tips shown one after another during play. */
   tips?: string[];
+  /** Opponent's fighting style (a friend's, or picked for an AI rival). */
+  botStyle?: Style;
 }
 
 async function play(L: LevelDef, opts: PlayOpts = {}) {
@@ -526,11 +532,14 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
           ${S.mode === 'ar' ? '<div class="pill" id="scene">🔍 Scanning…</div>' : ''}
           ${opts.zone ? `<div class="pill">📍 ${esc(opts.zone.name)}</div>` : ''}
           <div class="pill hp fuel" id="fuelpill"><span>💨 Air fuel</span><div class="meter sky"><i id="fuel" style="width:100%"></i></div></div>
+          <div class="pill tension" id="tenspill"><span>🧵 <em id="tenstxt">Optimal</em></span><div class="tmeter"><i class="z-slack"></i><i class="z-ok"></i><i class="z-tight"></i><b id="tensneedle"></b></div></div>
+          <div class="pill windfx hidden" id="windfx"></div>
         </div>
         ${isDuel ? `<div class="vsbar">
-            <div class="vs-side"><b>You</b><div class="meter"><i id="php" style="width:100%"></i></div><span id="phpn">100</span></div>
+            <div class="vs-side"><b>You</b><div class="meter"><i id="php" style="width:100%"></i></div><span id="phpn">0%</span></div>
             <div class="vs-mid">VS</div>
-            <div class="vs-side r"><span id="bhpn">100</span><div class="meter red"><i id="bhp" style="width:100%"></i></div><b>${esc(opts.bot?.name ?? 'Rival')}</b></div>
+            <div class="vs-side r"><span id="bhpn">0%</span><div class="meter red"><i id="bhp" style="width:100%"></i></div><b>${esc(opts.bot?.name ?? 'Rival')}</b></div>
+            <div class="vs-cond" id="pcond">🟢 Normal</div><div class="vs-rules" id="vsrules"></div><div class="vs-cond r" id="bcond">🟢 Normal</div>
           </div>` : ''}
         ${!isDuel ? `<div class="goal"><div class="row between small"><b>🪙 ${L.goalCoins >= 9999 ? 'Free flight' : `Collect ${L.goalCoins} coins`}</b><b id="goaltxt">0 / ${L.goalCoins}</b></div><div class="meter gold" style="margin-top:6px"><i id="goalbar"></i></div></div>` : ''}
         <div class="hint" id="hint">👆 ${esc(L.hint)}</div>
@@ -577,6 +586,9 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
     duration: L.duration,
     startPowers,
     net,
+    style: S.save.style,
+    botStyle: opts.botStyle ?? (opts.bot ? aiStyle(opts.bot) : undefined),
+    rules: opts.friend ? (FB?.rules ?? 'durability') : opts.tutorial ? 'durability' : S.save.settings.battleRules,
   });
   S.game = game;
   (window as unknown as { __game: Game }).__game = game;
@@ -823,11 +835,31 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
   root.querySelector('[data-act="dive"]')?.classList.toggle('cool', h.diveCooldown > 0);
   root.querySelector('[data-act="pull"]')?.classList.toggle('empty', h.fuel <= 0);
   const php = root.querySelector('#php') as HTMLElement | null;
-  if (php) php.style.width = `${h.playerHp}%`;
+  if (php) php.style.width = `${100 - h.myDamage}%`;
   const bhp = root.querySelector('#bhp') as HTMLElement | null;
-  if (bhp) bhp.style.width = `${h.botHp}%`;
-  set('phpn', String(Math.ceil(h.playerHp)));
-  set('bhpn', String(Math.ceil(h.botHp)));
+  if (bhp) bhp.style.width = `${100 - h.foeDamage}%`;
+  set('phpn', `${Math.round(h.myDamage)}%`);
+  set('bhpn', `${Math.round(h.foeDamage)}%`);
+  const cond = (id: string, c: keyof typeof CONDITIONS) => {
+    set(id, `${CONDITIONS[c].icon} ${CONDITIONS[c].label}`);
+    root.querySelector('#' + id)?.setAttribute('data-c', c);
+  };
+  cond('pcond', h.myCondition);
+  cond('bcond', h.foeCondition);
+  set('vsrules', `${STYLES[h.style].icon} ${STYLES[h.style].name} · ${h.rules === 'elimination' ? '✂️ 1 cut' : '🩹 damage'}`);
+  root.querySelector('.vsbar')?.classList.toggle('crit', h.myCondition === 'critical');
+  // String tension meter.
+  const needle = root.querySelector<HTMLElement>('#tensneedle');
+  if (needle) needle.style.left = `${Math.round(Math.max(0, Math.min(1, h.tension2)) * 100)}%`;
+  set('tenstxt', h.tensionZone === 'slack' ? 'Slack: low control' : h.tensionZone === 'tight' ? 'Too tight: stiff' : 'Optimal');
+  const tp = root.querySelector('#tenspill');
+  if (tp && tp.getAttribute('data-z') !== h.tensionZone) tp.setAttribute('data-z', h.tensionZone);
+  // Wind strategy cues: gusts, rough air near buildings, upwind advantage.
+  const gustArrow = h.gustSoon < 0 ? '⬅️' : h.gustSoon > 0 ? '➡️' : '';
+  const wfx = h.gustNow ? '💨 GUST! Hold steady' : h.gustSoon ? `${gustArrow} Gust coming` : h.rough > 0.25 ? '🌀 Rough air: climb away from buildings' : isDuel && h.windEdge ? '🌬️ Upwind edge +' : '';
+  set('windfx', wfx);
+  root.querySelector('#windfx')?.classList.toggle('hidden', !wfx);
+  root.querySelector('#windfx')?.classList.toggle('warn', h.gustNow || !!h.gustSoon || h.rough > 0.25);
   const pb = root.querySelector<HTMLButtonElement>('#power');
   if (pb) {
     const p = pickPower(h, isDuel);
@@ -844,15 +876,25 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
   }
   const banner = root.querySelector('#banner') as HTMLElement | null;
   if (banner) {
-    banner.classList.toggle('hidden', !h.crossing);
-    const mood = h.sawEdge > 0.12 ? 'win' : h.sawEdge < -0.12 ? 'lose' : '';
-    const txt = mood === 'win' ? "🪚 You're winning the saw!" : mood === 'lose' ? '⚠️ Losing! PULL harder, DHEEL or DIVE away' : '✂️ Strings crossed: CUT now!';
+    let txt = '';
+    let mood = '';
+    if (h.cleanCut && h.opening > 0) [txt, mood] = ['✂️ OPENING! CUT NOW!', 'win'];
+    else if (h.incoming) [txt, mood] = ['⚠️ Attack incoming! Quick-turn or DIVE', 'lose'];
+    else if (h.cleanCut) [txt, mood] = ['✂️ Rival is critical: CUT!', 'win'];
+    else if (h.overext) [txt, mood] = ['😵 Over-extended! Recover…', 'lose'];
+    else if (h.crossing) {
+      mood = h.sawEdge > 0.12 ? 'win' : h.sawEdge < -0.12 ? 'lose' : '';
+      txt =
+        h.tensionZone === 'slack' ? '🧵 String too slack: PULL to saw' : h.tensionZone === 'tight' && mood !== 'win' ? '🧵 Too tight! Ease off (Dheel)' :
+        mood === 'win' ? "🪚 You're winning the saw!" : mood === 'lose' ? '⚠️ Losing the saw! Quick-turn, DHEEL or DIVE' : '🪚 Strings crossed: PULL to strike';
+    }
     if (banner.textContent !== txt) banner.textContent = txt;
-    banner.className = `banner ${mood}${h.crossing ? '' : ' hidden'}`;
+    const cls = `banner ${mood}${txt ? '' : ' hidden'}`;
+    if (banner.className !== cls) banner.className = cls;
   }
   const cut = root.querySelector('#cut');
-  cut?.classList.toggle('hot', h.crossing && h.cutReady);
-  cut?.classList.toggle('idle', !h.crossing || !h.cutReady);
+  cut?.classList.toggle('hot', h.cleanCut);
+  cut?.classList.toggle('idle', !h.crossing);
   const count = root.querySelector('#count') as HTMLElement;
   if (h.countdown > 0) {
     count.textContent = h.countdown > 0.4 ? String(Math.ceil(h.countdown - 0.4)) : 'Fly!';
@@ -1253,6 +1295,7 @@ function settingsScreen() {
       <div class="setting"><span>Steering Sensitivity</span><input type="range" min="0.5" max="1.6" step="0.1" value="${st.sensitivity}" id="sens" /></div>
       <div class="setting"><span>Button Size</span><input type="range" min="0.8" max="1.3" step="0.05" value="${st.padSize}" id="padsize" /></div>
       <div class="setting"><span>Button Opacity</span><input type="range" min="0.4" max="1" step="0.05" value="${st.padOpacity}" id="padop" /></div>
+      ${rulesToggleHtml()}
     </div>
     <div class="card stack small" style="margin-top:12px">
       <b>Privacy</b>
@@ -1286,6 +1329,7 @@ function settingsScreen() {
     st.padSize = Number((e.target as HTMLInputElement).value);
     persist();
   });
+  bindRulesToggle(app);
   $('#padop').addEventListener('input', (e) => {
     st.padOpacity = Number((e.target as HTMLInputElement).value);
     persist();
@@ -2214,8 +2258,15 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
     title: 'Kite battle',
     lines: [
       '🕹️ <b>Stick</b> (left thumb) steers. Hold <b>🪚 Pull</b> to reel in hard: faster, and you saw harder.',
-      '✖️ Steer so your string <b>crosses</b> the other kite\'s string. 🟢 Green ring: you are winning the saw. 🔴 Red: you are losing.',
-      '✂️ <b>CUT</b> while the strings cross for a big hit. Losing? Hold <b>🪢 Dheel</b> to let your line out (their saw barely hurts, but you can\'t saw), or <b>💨 Dive</b> away: CUTs miss you while you dive.',
+      '🪁 You fly a kite, not a fighter: <b>mashing buttons loses</b>. Every attack can be answered.',
+      '✖️ Steer so your string <b>crosses</b> theirs, then hold <b>🪚 Pull</b> to <b>strike</b> (your string glows orange). Their string glowing <b>red</b> = a strike is coming at you.',
+      '↺ <b>Quick turn</b>: swing your kite\'s nose hard (flick the stick the other way) or <b>💨 Dive</b> just before a strike lands to dodge it. The attacker is left <b>over-extended</b> and you get an <b>OPENING</b>.',
+      '✂️ <b>Counterattack</b>: during your opening the CUT button turns green: tap <b>CUT</b> for a clean cut. Cutting without an opening is a weak <b>rushed cut</b> with a long cooldown. A critical kite (75%+ damage) can also be cut cleanly.',
+      '🪢 <b>Release string (Dheel)</b>: your kite moves freely and their saw barely hurts, but you cannot saw. <b>Pull</b> tightens the string and swings your kite\'s direction.',
+      '🧵 <b>String tension</b>: keep the needle in the <b>green</b>. Slack = poor control and a weak saw. Too tight = stiff turns and a string that takes extra damage. Optimal = best combat power.',
+      '🌬️ <b>Wind</b>: strong wind makes kites faster, side wind pushes you, and <b>gusts</b> (warned on screen) hit everyone at the same moment. Fly <b>upwind of and above</b> the rival for a sawing edge. Air near buildings is <b>rough</b>: kites shake there.',
+      '🩹 <b>Damage</b>: 0–25% normal · 25–50% slight wobble · 50–75% hard to control · 75–100% critical. At 100% your string is cut. In <b>✂️ Elimination</b> rules (Settings) one clean cut wins.',
+      '🎭 <b>Styles</b>: ⚔️ Aggressive hits hard but burns fuel. 🛡️ Defensive survives longer but hits softer. 🎯 Tactical is balanced, with the hardest counter-cuts, but its openings are short.',
       '🔄 The battle sky goes <b>all the way round</b>. Turn your phone (or spin round) to look around; red arrows on the screen edge show where the rival is. Your flyer runs after your kite, and rivals run too: when one runs away, <b>chase it</b>!',
       '🔥 <b>Astra</b> fills as you saw, CUT and grab fuel. When it glows, tap it: 5 seconds of double-strength string.',
       '💨 Keep an eye on <b>Air fuel</b>. Fly through blue wind orbs to refill, or your kite loses lift.',
@@ -2240,7 +2291,9 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
       '➕ One player taps <b>Create Room</b> and shares the 5-letter code.',
       '🔑 The other taps <b>Join</b> and types the code. Both phones need internet.',
       '✋ The friend taps <b>Ready</b>, then the room creator taps <b>Start</b>.',
-      '⚔️ Same rules as every battle: cross strings, pull, CUT. 90 seconds per round.',
+      '⚔️ Same rules as every battle: cross strings, strike, dodge, counter-cut. 90 seconds per round.',
+      '🎭 Each player picks a fighting style in the lobby. The room creator picks the rules (🩹 Durability or ✂️ Elimination).',
+      '🌬️ Both phones get exactly the same wind and gusts.',
     ],
   },
   kites: {
@@ -2328,7 +2381,7 @@ function tutorialCard(note = '') {
     withCamera(() =>
       fly
         ? void play(TUT_FLY, { tutorial: 'fly', tips: ['🕹️ Steer with the stick on the left', '💨 Grab the blue wind orbs: they are your air fuel', '🪚 Hold PULL to dart faster · ⬆️ TUG to jump up', '🪙 Fly through 5 coins!'] })
-        : void play(TUT_CUT, { tutorial: 'cut', bot: PRACTICE_BOT, tips: ['✖️ Steer so the strings cross', '🔄 Lost the rival? Follow the red arrow', '🪚 Hold PULL to saw: green ring = winning', '✂️ Tap CUT while strings cross!', '🪢 Losing? Hold DHEEL or DIVE away', '🔥 Astra glowing? Tap it!'] }),
+        : void play(TUT_CUT, { tutorial: 'cut', bot: PRACTICE_BOT, tips: ['✖️ Steer so the strings cross', '🔄 Lost the rival? Follow the red arrow', '🪚 Hold PULL to strike and saw: green ring = winning', '🧵 Keep the tension needle in the green', '⚠️ Red string = strike coming: quick-turn or DIVE!', '✂️ Dodged? CUT turns green: counter-cut NOW', '🪢 Losing? Hold DHEEL to let line out', '🔥 Astra glowing? Tap it!'] }),
     ),
   );
 }
@@ -2361,6 +2414,63 @@ function tutorialAfter(step: 'fly' | 'cut', r: GameResult) {
 }
 
 /** ⚔️ Battle button on the map: all the ways to fight in one place. */
+// ---------------------------------------------------------------- fighting styles
+
+/** Each AI rival keeps one fighting style, picked from its name. */
+function aiStyle(bot: BotDef): Style {
+  let h = 0;
+  for (const c of bot.name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return (['aggressive', 'defensive', 'tactical'] as const)[h % 3];
+}
+
+/** Three chips for picking a fighting style; saves the choice. */
+function stylePickerHtml(): string {
+  const cur = S.save.style;
+  return `<div class="style-pick" role="radiogroup" aria-label="Fighting style">${(Object.keys(STYLES) as Style[])
+    .map((k) => {
+      const d = STYLES[k];
+      return `<button class="style-chip${k === cur ? ' on' : ''}" data-style="${k}" role="radio" aria-checked="${k === cur}"><b>${d.icon} ${d.name}</b><small class="plus">+ ${d.plus}</small><small class="minus">− ${d.minus}</small></button>`;
+    })
+    .join('')}</div>`;
+}
+function bindStylePicker(root: ParentNode, onChange?: (s: Style) => void) {
+  root.querySelectorAll<HTMLButtonElement>('[data-style]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const st = b.dataset.style;
+      if (!isStyle(st)) return;
+      sfx.click();
+      S.save.style = st;
+      persist();
+      root.querySelectorAll<HTMLButtonElement>('[data-style]').forEach((o) => {
+        o.classList.toggle('on', o === b);
+        o.setAttribute('aria-checked', String(o === b));
+      });
+      onChange?.(st);
+    }),
+  );
+}
+function rulesToggleHtml(): string {
+  const r = S.save.settings.battleRules;
+  return `<div class="rules-pick"><span class="muted small">Battle rules</span><div class="row">
+    <button class="btn sm ${r === 'durability' ? '' : 'ghost'}" data-rules="durability">🩹 Durability</button>
+    <button class="btn sm ${r === 'elimination' ? '' : 'ghost'}" data-rules="elimination">✂️ Elimination</button></div>
+    <small class="muted" id="rules-desc">${r === 'durability' ? 'Damage builds up 0→100%. At 100% the string is cut.' : 'One clean cut ends the battle instantly.'}</small></div>`;
+}
+function bindRulesToggle(root: ParentNode, onChange?: () => void) {
+  root.querySelectorAll<HTMLButtonElement>('[data-rules]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const r = b.dataset.rules === 'elimination' ? 'elimination' : 'durability';
+      sfx.click();
+      S.save.settings.battleRules = r;
+      persist();
+      root.querySelectorAll<HTMLButtonElement>('[data-rules]').forEach((o) => o.classList.toggle('ghost', o.dataset.rules !== r));
+      const d = root.querySelector('#rules-desc');
+      if (d) d.textContent = r === 'durability' ? 'Damage builds up 0→100%. At 100% the string is cut.' : 'One clean cut ends the battle instantly.';
+      onChange?.();
+    }),
+  );
+}
+
 function battleSheet() {
   const arenas = currentPlaces()
     .filter((p) => p.kind === 'arena')
@@ -2372,8 +2482,13 @@ function battleSheet() {
     <button class="battle-opt" data-b="friend"><span>🤝</span><span><b>Friend Battle</b><br/><small>Live 1 vs 1 with a friend's phone</small></span></button>
     <button class="battle-opt" data-b="ai"><span>🤖</span><span><b>Quick Battle</b><br/><small>Practise against the computer</small></span></button>
     <button class="battle-opt" data-b="arena" ${near ? '' : 'disabled'}><span>🏟️</span><span><b>Nearest Arena</b><br/><small>${near ? `${esc(near.p.name)} · ${formatDistance(near.d)}` : 'No arena nearby yet'}</small></span></button>
+    <h3 class="sheet-sub">Your fighting style</h3>
+    ${stylePickerHtml()}
+    ${rulesToggleHtml()}
     <button class="btn ghost block" data-help="battle">❓ How battles work</button>
     <button class="btn ghost block" data-close>Close</button>`);
+  bindStylePicker(ov);
+  bindRulesToggle(ov);
   const pick = (id: string, fn: () => void) => ov.querySelector(`[data-b="${id}"]`)!.addEventListener('click', () => (sfx.click(), fn()));
   pick('friend', () => friendBattle());
   pick('ai', () => {
@@ -2654,6 +2769,8 @@ interface FriendState {
   friendName: string;
   /** Set by whichever Friend Battle screen is showing. */
   onChange: () => void;
+  /** Battle rules for the current round (the host's choice). */
+  rules?: 'durability' | 'elimination';
 }
 let FB: FriendState | null = null;
 const FRIEND_LEVEL: LevelDef = { ...LEVELS[2], id: 3, title: 'Friend Battle', subtitle: 'Live 1 vs 1', duration: 90, bots: [], hint: 'Cross strings, hold PULL to saw and tap CUT. Losing? DHEEL or DIVE. Astra glowing? Tap it!' };
@@ -2667,6 +2784,7 @@ function myNetPlayer(): NetPlayer {
     name: S.save.name || 'Player',
     avatar: S.save.avatar,
     power: kitePower(k),
+    style: S.save.style,
     kite: { name: k.name, colors: k.colors, tail: k.tail, agility: k.agility, lift: k.lift, stability: k.stability, stringControl: k.stringControl },
   };
 }
@@ -2687,7 +2805,7 @@ function cleanPlayer(p: NetPlayer): NetPlayer {
     stability: num(k.stability, 0.5),
     stringControl: num(k.stringControl, 0.5),
   };
-  return { v: typeof p?.v === 'number' ? p.v : 0, name: str(p?.name, 'Friend', 16), avatar: str(p?.avatar, '🙂', 4), power: kitePower(kite), kite };
+  return { v: typeof p?.v === 'number' ? p.v : 0, name: str(p?.name, 'Friend', 16), avatar: str(p?.avatar, '🙂', 4), power: kitePower(kite), kite, style: isStyle(p?.style) ? p.style : 'tactical' };
 }
 
 const netKiteDef = (k: NetKite): KiteDef => ({ id: 'friend', price: 0, ...k });
@@ -2712,6 +2830,7 @@ function bindRoom(room: Room) {
         if (room.role === 'guest' && !fb.inGame) {
           if (!fb.meReady) return;
           fb.round = m.round;
+          fb.rules = m.rules === 'elimination' ? 'elimination' : 'durability';
           startFriendGame(m.seed >>> 0);
         }
         return;
@@ -2815,6 +2934,7 @@ function playerCard(p: NetPlayer | null, tag: string, ready: boolean) {
       <b>${esc(p.name)}</b><span class="muted small">${tag}</span>
       <img src="${kitePreview(netKiteDef(p.kite), 70)}" alt="" />
       <span class="small">${esc(p.kite.name)} · ⚡${p.power}</span>
+      <span class="small">${STYLES[isStyle(p.style) ? p.style : 'tactical'].icon} ${STYLES[isStyle(p.style) ? p.style : 'tactical'].name}</span>
       <span class="fb-ready ${ready ? 'on' : ''}">${ready ? '✔ Ready' : 'Not ready'}</span>
     </div>`;
 }
@@ -2838,6 +2958,8 @@ function friendLobby(): void {
         <button class="btn ghost grow" id="kite" data-click>🪁 Change Kite</button>
         <button class="btn ghost grow" id="mode" data-click></button>
       </div>
+      ${stylePickerHtml()}
+      ${host ? rulesToggleHtml() : '<div class="muted small" id="fbrules"></div>'}
       <button class="btn block" id="go" data-click></button>
       <button class="link" id="leave">Leave room</button>
     </div>`, { keepCamera: true });
@@ -2851,6 +2973,8 @@ function friendLobby(): void {
     $('#netstatus').textContent = st === 'closed' ? '🔴 Room closed' : st === 'connected' ? `🟢 Connected${room.rtt ? ` · ${Math.round(room.rtt)} ms` : ''}` : '🟡 Waiting for a friend to join…';
     $('#tally').textContent = fb.round ? `Rounds: ${fb.round} · You ${fb.wins} – ${fb.losses} ${fb.friend?.name ?? 'Friend'}` : 'Each battle lasts 90 seconds. Cut their string to win early!';
     $('#mode').textContent = S.mode === 'ar' ? '📷 AR mode' : '🌤️ 2D mode';
+    const fr = $('#fbrules');
+    if (fr) fr.textContent = `Rules are set by the host${fb.rules ? `: ${fb.rules === 'elimination' ? '✂️ Elimination' : '🩹 Durability'}` : ''}`;
     const go = $('#go') as HTMLButtonElement;
     if (st === 'closed') {
       go.textContent = 'Find another room';
@@ -2863,6 +2987,11 @@ function friendLobby(): void {
       go.disabled = !fb.friend;
     }
   };
+  bindStylePicker(app, () => {
+    room.send({ t: 'hello', p: myNetPlayer(), ack: true });
+    render();
+  });
+  bindRulesToggle(app);
   fb.onChange = render;
   const rttTimer = window.setInterval(render, 2000);
   S.cleanup.push(() => clearInterval(rttTimer), () => (fb.onChange = () => undefined));
@@ -2901,7 +3030,8 @@ function friendLobby(): void {
         if (FB !== fb || !fb.friend || !fb.friendReady || room.status !== 'connected') return friendLobby();
         const seed = (Math.random() * 2 ** 32) >>> 0;
         fb.round++;
-        room.send({ t: 'start', seed, round: fb.round });
+        fb.rules = S.save.settings.battleRules;
+        room.send({ t: 'start', seed, round: fb.round, rules: fb.rules });
         startFriendGame(seed);
       });
     } else if (fb.meReady) {
@@ -2941,7 +3071,7 @@ function startFriendGame(seed: number): void {
   fb.friendReady = false;
   const f = fb.friend;
   const bot: BotDef = { name: f.name, avatar: f.avatar, kite: 'rainbow', skill: 1 };
-  void play(FRIEND_LEVEL, { bot, botKite: netKiteDef(f.kite), friend: { seed } });
+  void play(FRIEND_LEVEL, { bot, botKite: netKiteDef(f.kite), friend: { seed }, botStyle: f.style });
 }
 
 function friendResult(r: GameResult): void {

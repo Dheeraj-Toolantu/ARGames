@@ -9,6 +9,8 @@ import { makeRng } from './rng';
  */
 export interface Backdrop {
   C: number;
+  /** Mirrored panorama (the Friend Battle guest sees the world mirrored). */
+  mirror: boolean;
   buildings: { x: number; w: number; h: number; kind: number; hue: number }[];
   trees: { x: number; r: number; h: number }[];
   clouds: { x: number; y: number; s: number; speed: number }[];
@@ -28,7 +30,7 @@ function px(v: View, w: number, x: number, margin: number): number | null {
   return sx < -margin || sx > w + margin ? null : sx;
 }
 
-export function makeBackdrop(seed: number, C = 4): Backdrop {
+export function makeBackdrop(seed: number, C = 4, mirror = false): Backdrop {
   const r = makeRng(seed);
   const buildings: Backdrop['buildings'] = [];
   // Landmarks so you can tell which way you are facing: a temple to the north,
@@ -50,7 +52,14 @@ export function makeBackdrop(seed: number, C = 4): Backdrop {
   const trees = Array.from({ length: 56 }, () => ({ x: r() * C, r: 0.025 + r() * 0.035, h: 0.04 + r() * 0.05 }));
   const clouds = Array.from({ length: 26 }, () => ({ x: r() * C, y: 0.45 + r() * 0.5, s: 0.6 + r() * 0.9, speed: 0.4 + r() * 0.8 }));
   const birds = Array.from({ length: 14 }, () => ({ x: r() * C, y: 0.55 + r() * 0.35, s: 0.6 + r() * 0.6, phase: r() * 6, speed: 0.03 + r() * 0.04 }));
-  return { C, buildings, trees, clouds, birds };
+  if (mirror) {
+    const m = (x: number) => (((C - x) % C) + C) % C;
+    for (const b of buildings) b.x = (((C - b.x - b.w) % C) + C) % C;
+    for (const t of trees) t.x = m(t.x);
+    for (const c of clouds) c.x = m(c.x);
+    for (const b of birds) b.x = m(b.x);
+  }
+  return { C, mirror, buildings, trees, clouds, birds };
 }
 
 const THEMES: Record<Theme, { sky: string[]; far: string; near: string; ground: string[]; sun: string | null }> = {
@@ -71,7 +80,7 @@ export function drawSky2D(ctx: CanvasRenderingContext2D, w: number, h: number, t
   ctx.fillRect(0, 0, w, h);
 
   // The sun stays in one direction, so it moves across the screen as you turn.
-  const sunX = th.sun ? px(view, w, bd.C * 0.08, h * 0.25) : null;
+  const sunX = th.sun ? px(view, w, bd.C * (bd.mirror ? -0.08 : 0.08), h * 0.25) : null;
   if (th.sun && sunX != null) {
     const sx = sunX;
     const sy = h * (theme === 'festival' ? 0.62 : 0.14);
@@ -189,7 +198,7 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
   ctx.textAlign = 'center';
   const names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   for (let i = 0; i < 8; i++) {
-    const x = px(view, w, (bd.C * i) / 8, 40);
+    const x = px(view, w, ((bd.mirror ? -1 : 1) * bd.C * i) / 8, 40);
     if (x == null) continue;
     ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.85)';
     ctx.fillText(names[i], x, base + h * 0.028);

@@ -94,9 +94,18 @@ describe('duel rules', () => {
     expect(b.hp).toBe(100);
     a.cutCooldown = 0;
     b.shield = 0;
+    // No opening yet: only a weak rushed cut.
     const r2 = duelTick(a, b, { crossing: true, aSpeed: 0, bSpeed: 0, aCut: true, bCut: false }, 1 / 60);
-    expect(r2.aCutLanded).toBe(true);
+    expect(r2.aCutLanded).toBe(false);
+    expect(r2.aEvents).toContain('rushed-cut');
     expect(b.hp).toBeLessThan(100);
+    // With an opening: a clean cut.
+    a.cutCooldown = 0;
+    a.opening = 0.5;
+    const hp = b.hp;
+    const r3 = duelTick(a, b, { crossing: true, aSpeed: 0, bSpeed: 0, aCut: true, bCut: false }, 1 / 60);
+    expect(r3.aCutLanded).toBe(true);
+    expect(hp - b.hp).toBeGreaterThan(15);
   });
 });
 

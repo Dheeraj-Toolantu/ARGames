@@ -27,6 +27,7 @@ describe('friend battle rooms', () => {
     // Host = a, guest = b. The guest's CUT arrives as bCut on the host.
     const a = newFighter(0.5);
     const b = newFighter(0.5);
+    b.opening = 1; // the guest dodged a strike
     const r = duelTick(a, b, { crossing: true, aSpeed: 0.2, bSpeed: 0.2, aCut: false, bCut: true }, 1 / 60);
     expect(r.bCutLanded).toBe(true);
     expect(a.hp).toBeLessThan(b.hp);

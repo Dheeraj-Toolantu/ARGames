@@ -10,6 +10,8 @@ export interface Settings {
   /** On-screen controls: button size (0.8..1.3) and opacity (0.4..1). */
   padSize: number;
   padOpacity: number;
+  /** Battle rules: damage builds up (durability) or one clean cut wins (elimination). */
+  battleRules: 'durability' | 'elimination';
   /** Opt-in: share a rough location so nearby players can see and challenge you. */
   showNearby: boolean;
 }
@@ -30,6 +32,8 @@ export interface SaveData {
   gems: number;
   xp: number;
   selectedKite: string;
+  /** Fighting style for battles. */
+  style: 'aggressive' | 'defensive' | 'tactical';
   unlockedKites: string[];
   /** Best stars (0..3) per level id. */
   levelStars: Record<number, number>;
@@ -83,6 +87,7 @@ export const defaultSave = (): SaveData => ({
   gems: 0,
   xp: 0,
   selectedKite: 'rainbow',
+  style: 'tactical',
   unlockedKites: ['rainbow'],
   levelStars: {},
   bestScore: 0,
@@ -102,6 +107,7 @@ export const defaultSave = (): SaveData => ({
     sensitivity: 1,
     padSize: 1,
     padOpacity: 0.9,
+    battleRules: 'durability',
     showNearby: false,
   },
   history: [],

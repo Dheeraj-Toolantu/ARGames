@@ -83,7 +83,7 @@ describe('battle moves', () => {
     const b = newFighter(0.5);
     const full = sawRate(1.5, a, b);
     b.slack = true;
-    expect(sawRate(1.5, a, b)).toBeCloseTo(full * 0.35, 5);
+    expect(sawRate(1.5, a, b)).toBeCloseTo(full * 0.4, 5);
     expect(sawRate(1.5, b, a)).toBe(0);
   });
 

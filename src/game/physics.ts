@@ -1,4 +1,5 @@
 import { clamp } from './rng';
+import { TENSION_HIGH, TENSION_LOW } from './duel';
 import type { WindSample } from './wind';
 
 /**
@@ -49,6 +50,8 @@ export interface KiteBody {
   slack: boolean;
   /** True while pulling with fuel left (Pull / khench). */
   pulling: boolean;
+  /** Seconds in the air (drives the deterministic wobble). */
+  age: number;
 }
 
 export interface Control {
@@ -72,6 +75,27 @@ export interface StepMods {
   speed: number;
   /** User sensitivity setting. */
   sensitivity: number;
+  /** Air fuel use multiplier (fighting style). */
+  fuel?: number;
+  /** Kite damage 0..100: the more damaged, the harder it is to control. */
+  damage?: number;
+  /** Rough air at the kite (0..1), e.g. just above buildings. */
+  rough?: number;
+}
+
+/** How the kite's condition affects handling. */
+export function damageHandling(damage: number) {
+  if (damage >= 75) return { wobble: 0.55, turn: 0.6, steer: 0.7, sink: 0.18 };
+  if (damage >= 50) return { wobble: 0.32, turn: 0.8, steer: 0.85, sink: 0 };
+  if (damage >= 25) return { wobble: 0.16, turn: 1, steer: 1, sink: 0 };
+  return { wobble: 0, turn: 1, steer: 1, sink: 0 };
+}
+
+/** How string tension affects handling: slack = free to turn but little control; tight = stiff. */
+export function tensionHandling(t: number) {
+  if (t < TENSION_LOW) return { turn: 1.6, steer: 0.45 + (t / TENSION_LOW) * 0.55 };
+  if (t > TENSION_HIGH) return { turn: 1 - ((t - TENSION_HIGH) / (1 - TENSION_HIGH)) * 0.6, steer: 1 };
+  return { turn: 1, steer: 1 };
 }
 
 export const GRAVITY = 0.95;
@@ -92,7 +116,6 @@ export function newKite(anchor: { x: number; y: number }, lineLen = 1.2): KiteBo
     heading: 0,
     lineLen,
     baseLen: lineLen,
-    tension: 0,
     fuel: 1,
     crashed: 0,
     jumpCooldown: 0,
@@ -101,6 +124,8 @@ export function newKite(anchor: { x: number; y: number }, lineLen = 1.2): KiteBo
     diveCooldown: 0,
     slack: false,
     pulling: false,
+    age: 0,
+    tension: 0.5,
   };
 }
 
@@ -158,14 +183,18 @@ export function stepKite(
     return ev;
   }
 
+  b.age += dt;
   const hadFuel = b.fuel > 0;
+  const dmg = damageHandling(mods.damage ?? 0);
+  const th = tensionHandling(b.tension);
+  const rough = mods.rough ?? 0;
   const fuelK = hadFuel ? 1 : 0.62;
   let ax = 0;
   let ay = -GRAVITY;
 
   // Lift: kites climb when wind flows over them; stronger wind = more lift.
   const windMag = Math.hypot(wind.x, wind.y);
-  ay += (0.78 + 0.3 * s.lift) * (1 + windMag * 0.35) * fuelK;
+  ay += (0.78 + 0.3 * s.lift) * (1 + windMag * 0.35) * fuelK - dmg.sink;
 
   // Wind pushes the kite sideways; turbulence shakes unstable kites more.
   ax += wind.x * 0.9;
@@ -179,7 +208,9 @@ export function stepKite(
   // Steering intent, from the finger/hand target or the joystick.
   const pulling = c.boost && hadFuel && !b.slack;
   b.pulling = pulling;
-  const steerK = (4.5 + 4 * s.agility) * mods.speed * mods.sensitivity * (pulling ? 1.6 : 1) * (b.slack ? 0.45 : 1);
+  // Strong wind makes the kite faster; tension and damage change how well it answers.
+  const windSpeed = 1 + Math.min(0.6, windMag * 0.9);
+  const steerK = (4.5 + 4 * s.agility) * mods.speed * mods.sensitivity * (pulling ? 1.6 : 1) * windSpeed * th.steer * dmg.steer;
   let sx = 0;
   let sy = 0;
   if (c.target) {
@@ -201,10 +232,15 @@ export function stepKite(
   // The nose turns toward the steering direction; with no input it weathervanes
   // upright, leaning a little downwind.
   const want = sMag > 0.02 ? Math.atan2(sx, sy) : clamp(wind.x * 0.5, -0.5, 0.5);
-  const turn = (2.4 + 3.2 * s.agility) * mods.speed * (b.slack ? 1.7 : 1) * dt;
+  const turn = (2.4 + 3.2 * s.agility) * mods.speed * th.turn * dmg.turn * dt;
   b.heading += clamp(angleDiff(want, b.heading), -turn, turn);
   // Fighter kites are twitchy: turbulence knocks the nose about, stable kites less.
   b.heading += wind.y * (1.25 - s.stability) * dt * 3;
+  // A damaged kite and rough air both shake the nose (deterministic, so replays and
+  // both phones in a Friend Battle see the same thing for the same inputs).
+  const shake = dmg.wobble * Math.sin(b.age * 7.3) * Math.sin(b.age * 2.1 + 1) + rough * (1.3 - s.stability) * Math.sin(b.age * 11 + b.x * 40);
+  b.heading += shake * dt * 5;
+  if (rough > 0) b.vy += rough * Math.sin(b.age * 9 + b.x * 17) * dt * 1.4;
   b.heading = angleDiff(b.heading, 0);
 
   // Half of the steering push is direct, half follows the nose.
@@ -225,7 +261,7 @@ export function stepKite(
   }
 
   // Air fuel.
-  b.fuel -= dt * (FUEL.idle + (pulling ? FUEL.pull : 0));
+  b.fuel -= dt * (FUEL.idle + (pulling ? FUEL.pull : 0)) * (mods.fuel ?? 1);
 
   // Tug: an instant upward jerk on the string.
   if (c.jump && b.jumpCooldown <= 0) {
@@ -234,7 +270,7 @@ export function stepKite(
     b.heading *= 0.5;
     b.jumpCooldown = 0.22;
     b.sinceJump = 0;
-    if (hadFuel) b.fuel -= FUEL.tug;
+    if (hadFuel) b.fuel -= FUEL.tug * (mods.fuel ?? 1);
     ev.jumped = true;
   }
 
@@ -247,7 +283,7 @@ export function stepKite(
     b.heading = Math.atan2(dxn, dyn);
     b.diving = 0.4;
     b.diveCooldown = 1.2;
-    b.fuel -= FUEL.dive;
+    b.fuel -= FUEL.dive * (mods.fuel ?? 1);
     ev.dived = true;
   }
   if (hadFuel && b.fuel <= 0) ev.emptied = true;
@@ -268,6 +304,7 @@ export function stepKite(
   const rx = b.x - anchor.x;
   const ry = b.y - anchor.y;
   const dist = Math.hypot(rx, ry);
+  const reach = Math.min(1, dist / b.lineLen);
   let taut = 0;
   if (dist > b.lineLen && dist > 1e-6) {
     const nx = rx / dist;
@@ -282,7 +319,11 @@ export function stepKite(
     }
     taut = Math.max(taut, clamp((dist - b.lineLen) * 20 + 0.4, 0, 1));
   }
-  b.tension += (taut - b.tension) * Math.min(1, dt * 6);
+  // String tension: a nearly straight line loaded by wind sits in the sweet spot;
+  // pulling in winds it up (too long = too tight), letting out (Dheel) slackens it.
+  let target = clamp((reach - 0.7) / 0.3, 0, 1) * 0.45 + Math.min(0.3, windMag * 0.5) + taut * 0.25 + (pulling ? 0.45 : 0);
+  if (b.slack) target *= 0.3;
+  b.tension += (clamp(target, 0, 1) - b.tension) * Math.min(1, dt * (target > b.tension ? 1.6 : 3));
 
   // Ceiling: soft bounce at the top of the sky.
   if (b.y > bounds.ceiling) {
@@ -311,7 +352,7 @@ export function stepKite(
   }
 
   // The kite body follows its nose, with a flutter that grows in gusts and on a slack line.
-  const wobble = wind.y * (1 - s.stability) * 0.6 + (b.slack ? Math.sin(b.sinceJump * 9 + b.x * 30) * 0.25 : 0);
+  const wobble = wind.y * (1 - s.stability) * 0.6 + (b.slack ? Math.sin(b.sinceJump * 9 + b.x * 30) * 0.25 : 0) + shake * 0.35;
   const look = clamp(b.heading, -2.4, 2.4) * 0.9 + wobble;
   b.angle += angleDiff(look, b.angle) * Math.min(1, dt * 9);
   return ev;

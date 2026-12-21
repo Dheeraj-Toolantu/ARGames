@@ -19,7 +19,7 @@ The on-screen controls follow the same layout as Yodhha: a floating **stick** un
 |---|---|---|---|---|
 | Steer | Stick (left thumb), or drag on the sky | Point your index finger | WASD / arrows | Left stick / D-pad |
 | 🪚 Pull (reel in: dart faster, saw harder, burns fuel) | Hold **Pull** | n/a | J | X |
-| ✂️ CUT (battles) | **CUT** (lights up when the strings cross) | Pinch thumb + index finger | K (or C) | Y |
+| ✂️ CUT (battles) | **CUT** (turns green when a clean cut is on) | Pinch thumb + index finger | K (or C) | Y |
 | 🪢 Dheel (let the line out: saw damage mostly blocked, but you can't saw) | Hold **Dheel** | n/a | L | LB / LT |
 | ⬆️ Tug (quick hop up) | **Tug**, or tap the sky | Flick the fingertip up | Space | A |
 | 💨 Dive (fast swoop; CUTs miss you) | **Dive** | n/a | Shift | B |
@@ -32,6 +32,46 @@ The on-screen controls follow the same layout as Yodhha: a floating **stick** un
 **360° battles:** the sky goes all the way round (the 2D sky is a panorama with landmarks: a temple to the north, a TV tower to the east, a palace to the south, a minaret to the west). With **360° Motion Look** on (Settings), turn your phone, or turn round yourself, to look around and run with your kite; otherwise the view follows your kite. Your flyer runs after the kite when you steer it sideways. Rivals move about too: they switch sides and run off when they are losing, so you have to chase them. Arrows on the screen edge show where an off-screen kite is and how far round to turn. Friend Battles share the same 360° field.
 
 **Flight:** the kite flies where its nose points and turns at a rate set by its agility, so it swoops in arcs like a real patang. The tail is a simulated rope, the sail flutters in gusts, and a let-out line sags and blows downwind.
+
+### ⚔️ Skill-based kite fighting
+
+Battles reward timing and string handling, not button mashing.
+
+| Action | Reaction |
+|---|---|
+| **Aggressive attack:** hold Pull while the strings cross. A short wind-up, then a strike (your string glows orange; the rival's glows red when it strikes at you). | The opponent can **dodge** it. |
+| **Release string (Dheel)** | The kite moves freely and takes little saw damage, but cannot saw. |
+| **Pull string** | Tension rises and the kite swings round to change direction. |
+| **Quick turn:** whip the nose round suddenly (flick the stick the other way), or Dive. | Avoids a strike or cut. The attacker is left over-extended. |
+| **Counterattack:** CUT during the opening after a dodge. | A clean cut: big damage. CUT without an opening is only a weak "rushed cut" with a long cooldown. |
+
+- **String tension meter** (🧵 in the HUD):
+  - Slack (< 30%): poor control and a weak saw.
+  - Optimal (green): full combat power.
+  - Too tight (> 72%): stiff turns and a string that takes extra damage.
+  - Pulling raises tension; Dheel and easing off lower it.
+- **Wind strategy:**
+  - Strong wind makes kites faster; side wind pushes them.
+  - Sudden **gusts** are telegraphed about 1.3 s ahead by edge arrows and a HUD warning.
+  - The air just above buildings and near the ground is **rough** and shakes the kite.
+  - Being upwind of, or higher than, the rival gives a sawing edge.
+  - Wind and gusts come from the shared match seed and clock, so both phones in a Friend Battle get exactly the same conditions.
+- **Damage and durability:**
+  - 0–25% Normal.
+  - 25–50% Slight instability (wobble).
+  - 50–75% Difficult to control (slower turns and steering).
+  - 75–100% Critical (heavy wobble, sinks, and can be cut cleanly).
+  - At 100% the string is cut.
+  - **Battle rules** (Settings, Battle menu or the Friend Battle host): 🩹 *Durability* (above) or ✂️ *Elimination*, where one clean cut wins.
+- **Fighting styles** (pick in the Battle menu, the kite screen or the Friend Battle lobby):
+
+  | Style | Strengths | Weaknesses |
+  |---|---|---|
+  | ⚔️ Aggressive | High attack, fast strikes | 50% more fuel use; takes a little more damage |
+  | 🛡️ Defensive | Takes 30% less damage; Dheel blocks more | Lower attack |
+  | 🎯 Tactical | Balanced; counter-cuts hit 50% harder | Short openings, so it needs good timing |
+
+  AI rivals each have their own style.
 
 ### First run
 
@@ -72,7 +112,7 @@ Battle a friend live, phone to phone: **⚔️ Battle → Friend Battle** on the
 1. One player taps **Create Room** and gets a 5-letter code. **Invite Friend** shares it (with a join link on the web version).
 2. The other player taps **Join** and types the code. You can be in the same park or in different cities; both phones just need internet.
 3. The guest taps **I'm Ready** and the host taps **Start Battle**. Each player sees their own kite on the left and their friend's on the right, with the same wind.
-4. Cross strings and saw or CUT. The first string to snap loses; after 90 seconds the higher HP wins. **Battle Again** keeps the room and the score.
+4. Cross strings, strike, dodge and counter-cut. The first string to snap loses; after 90 seconds the less damaged kite wins. **Battle Again** keeps the room and the score.
 
 How it works: the phones talk directly over WebRTC (via [PeerJS](https://peerjs.com/)). PeerJS's free public server only introduces the two phones; if a network blocks direct links, PeerJS's free TURN relay passes the data through. Each phone simulates its own kite and sends its position 20 times a second. The **host's phone is the referee**: it runs the duel rules (`game/duel.ts`) and sends both HP bars to the guest, so the two screens always agree on who won. If a friend closes the app or loses connection, the other player wins by forfeit.
 
@@ -111,7 +151,7 @@ These are under **Menu → Training**:
 
 1. **Sky Training:** learn to steer, pull and tug; collect 10 coins.
 2. **Wind Challenge:** gusty, simulated wind; collect 20 coins in 90 s. Power-ups appear.
-3. **Kite Battle:** a 75-second string duel against an AI rival. When the strings cross, the faster pull "saws" the other string; CUT gives a burst, and Shield blocks it.
+3. **Kite Battle:** a 75-second string duel against an AI rival. When the strings cross, the faster, well-tensioned string saws the other. Pull to strike, quick-turn to dodge, and CUT in the opening for a clean cut. Shield blocks it.
 4. **GPS City Challenge:** fly at 3 parks near you or in a chosen city.
 5. **Champion Cup:** 3 duels in a row against stronger AI rivals.
 
