@@ -1054,7 +1054,9 @@ async function share(score: number, text: string) {
 // ---------------------------------------------------------------- boot
 
 if (S.save.settings.music) setMusic(true);
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+// No service worker inside the Android app: the files are already bundled.
+const nativeApp = !!(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.();
+if ('serviceWorker' in navigator && import.meta.env.PROD && !nativeApp) {
   navigator.serviceWorker.register('./sw.js').catch(() => undefined);
 }
 splash();
