@@ -97,7 +97,7 @@ describe('battle moves', () => {
   });
 });
 
-import { wrapC, WORLD_C } from '../src/game/engine';
+import { wrapC, WORLD_C, stepRun, ZONE_HALF, ARENA_HALF } from '../src/game/engine';
 describe('360° sky', () => {
   it('measures the short way round the circle', () => {
     expect(wrapC(0.5)).toBeCloseTo(0.5);
@@ -139,5 +139,41 @@ describe('running with the string', () => {
     expect(away.tension).toBeGreaterThan(still.tension);
     expect(towards.tension).toBeLessThan(still.tension);
     expect(towards.y).toBeLessThan(away.y);
+  });
+});
+
+describe('flyer zone and arena', () => {
+  it('a flyer never moves unless a run button is held', () => {
+    let s = { a: -0.26, v: 0 };
+    for (let i = 0; i < 300; i++) s = stepRun(s.a, s.v, 0, -0.26, 1 / 60);
+    expect(s.a).toBe(-0.26);
+    expect(s.v).toBe(0);
+  });
+
+  it('holding run moves the flyer, letting go stops them', () => {
+    let s = { a: 0, v: 0 };
+    for (let i = 0; i < 20; i++) s = stepRun(s.a, s.v, 1, 0, 1 / 60);
+    expect(s.a).toBeGreaterThan(0.03);
+    for (let i = 0; i < 60; i++) s = stepRun(s.a, s.v, 0, 0, 1 / 60);
+    const at = s.a;
+    for (let i = 0; i < 60; i++) s = stepRun(s.a, s.v, 0, 0, 1 / 60);
+    expect(s.a).toBe(at);
+  });
+
+  it('running never leaves the zone, either way', () => {
+    let s = { a: 0.1, v: 0 };
+    for (let i = 0; i < 600; i++) s = stepRun(s.a, s.v, 1, 0.1, 1 / 60);
+    expect(s.a).toBeCloseTo(0.1 + ZONE_HALF, 6);
+    for (let i = 0; i < 600; i++) s = stepRun(s.a, s.v, -1, 0.1, 1 / 60);
+    expect(s.a).toBeCloseTo(0.1 - ZONE_HALF, 6);
+  });
+
+  it('with the 360° sky off, kites stay inside the arena walls', () => {
+    const k = newKite({ x: 0, y: 0 }, 1.15);
+    k.x = ARENA_HALF - 0.01;
+    k.vx = 3;
+    const c = emptyControl();
+    for (let i = 0; i < 30; i++) stepKite(k, stats, c, { x: 0.3, y: 0, kmh: 10 }, { x: ARENA_HALF - 0.3, y: -0.06 }, 1 / 60, { speed: 1, sensitivity: 1 }, { ground: -0.1, ceiling: 1.2, left: -ARENA_HALF, right: ARENA_HALF });
+    expect(k.x).toBeLessThanOrEqual(ARENA_HALF);
   });
 });

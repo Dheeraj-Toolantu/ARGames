@@ -99,13 +99,36 @@ function shade(hex: string, k: number): string {
   return `rgb(${f(n >> 16)},${f((n >> 8) & 255)},${f(n & 255)})`;
 }
 
-function limb(ctx: CanvasRenderingContext2D, a: P, b: P, w: number, col: string) {
-  ctx.strokeStyle = col;
-  ctx.lineWidth = w;
-  ctx.beginPath();
-  ctx.moveTo(a.x, a.y);
-  ctx.lineTo(b.x, b.y);
-  ctx.stroke();
+/** Light comes from the upper left (the sun side). */
+const LIGHT = { x: -0.5, y: -0.86 };
+
+/**
+ * A rounded limb: a dark silhouette edge, the base colour, and a highlight
+ * running along the lit side, so arms and legs read as cylinders, not lines.
+ * dk darkens limbs further from us.
+ */
+function limb(ctx: CanvasRenderingContext2D, a: P, b: P, w: number, hex: string, dk = 0) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const l = Math.hypot(dx, dy) || 1;
+  let nx = -dy / l;
+  let ny = dx / l;
+  if (nx * LIGHT.x + ny * LIGHT.y < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  const line = (o: number, width: number, col: string) => {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(a.x + nx * o, a.y + ny * o);
+    ctx.lineTo(b.x + nx * o, b.y + ny * o);
+    ctx.stroke();
+  };
+  line(0, w, shade(hex, -0.42 + dk * 0.5));
+  line(-w * 0.06, w * 0.8, shade(hex, dk));
+  line(w * 0.2, w * 0.36, shade(hex, dk < 0 ? 0.08 : 0.22));
+  line(w * 0.27, w * 0.14, shade(hex, dk < 0 ? 0.2 : 0.42));
 }
 
 /**
@@ -224,13 +247,23 @@ export function drawFlyer(ctx: CanvasRenderingContext2D, x: number, footY: numbe
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   // Ground shadow.
-  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  // Soft contact shadow, cast a little away from the sun.
+  const shw = S * (0.55 + speed * 0.15);
+  const sg = ctx.createRadialGradient(hip.x + S * 0.12, footY + S * 0.03, 0, hip.x + S * 0.12, footY + S * 0.03, shw);
+  sg.addColorStop(0, 'rgba(0,0,0,0.38)');
+  sg.addColorStop(0.6, 'rgba(0,0,0,0.16)');
+  sg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sg;
+  ctx.save();
+  ctx.translate(hip.x + S * 0.12, footY + S * 0.03);
+  ctx.scale(1, 0.2);
+  ctx.translate(-(hip.x + S * 0.12), -(footY + S * 0.03));
   ctx.beginPath();
-  ctx.ellipse(hip.x, footY + S * 0.03, S * (0.45 + speed * 0.15), S * 0.08, 0, 0, Math.PI * 2);
+  ctx.arc(hip.x + S * 0.12, footY + S * 0.03, shw, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
 
   const skinD = shade(look.skin, -0.18);
-  const pantsD = shade(look.pants, -0.25);
   const shoe = (f: P, col: string) => {
     ctx.fillStyle = col;
     ctx.beginPath();
@@ -241,11 +274,11 @@ export function drawFlyer(ctx: CanvasRenderingContext2D, x: number, footY: numbe
   };
   // Back leg and back arm (further from us, darker).
   const back = legs[1];
-  limb(ctx, hip, back.mid, 0.2 * S, pantsD);
-  limb(ctx, back.mid, back.end, 0.17 * S, pantsD);
+  limb(ctx, hip, back.mid, 0.2 * S, look.pants, -0.25);
+  limb(ctx, back.mid, back.end, 0.17 * S, look.pants, -0.25);
   shoe(back.end, '#2a2a33');
-  limb(ctx, backSh, armBack.mid, 0.13 * S, shade(look.shirt, -0.3));
-  limb(ctx, armBack.mid, armBack.end, 0.1 * S, skinD);
+  limb(ctx, backSh, armBack.mid, 0.13 * S, look.shirt, -0.3);
+  limb(ctx, armBack.mid, armBack.end, 0.1 * S, look.skin, -0.18);
   // Charkhi (spool) in the back hand.
   const sp = armBack.end;
   const spin = pose.slack ? t * 22 : pose.pull ? -t * 14 : t * 0.5;
@@ -296,6 +329,23 @@ export function drawFlyer(ctx: CanvasRenderingContext2D, x: number, footY: numbe
   bg.addColorStop(1, shade(look.shirt, 0.18));
   ctx.fillStyle = bg;
   ctx.fill(body);
+  // Roundness: light across the chest, shadow under the arms and at the waist.
+  ctx.save();
+  ctx.clip(body);
+  const rg = ctx.createRadialGradient(0.02 * u, -0.6 * u, 0.02 * u, 0, -0.35 * u, 0.6 * u);
+  rg.addColorStop(0, 'rgba(255,255,255,0.3)');
+  rg.addColorStop(0.5, 'rgba(255,255,255,0.04)');
+  rg.addColorStop(1, 'rgba(0,0,0,0.28)');
+  ctx.fillStyle = rg;
+  ctx.fillRect(-0.3 * u, -0.95 * u, 0.6 * u, 1.1 * u);
+  // Rim light along the back edge.
+  ctx.strokeStyle = 'rgba(255,245,220,0.45)';
+  ctx.lineWidth = 0.05 * u;
+  ctx.beginPath();
+  ctx.moveTo(-0.17 * u, -0.7 * u);
+  ctx.quadraticCurveTo(-0.19 * u, -0.4 * u, -0.15 * u, -0.1 * u);
+  ctx.stroke();
+  ctx.restore();
   ctx.strokeStyle = shade(look.shirt, -0.4);
   ctx.lineWidth = Math.max(1, 0.018 * u);
   ctx.stroke(body);
@@ -317,7 +367,7 @@ export function drawFlyer(ctx: CanvasRenderingContext2D, x: number, footY: numbe
   ctx.restore();
 
   // Neck and head.
-  limb(ctx, sh, neck, 0.11 * S, skinD);
+  limb(ctx, sh, neck, 0.11 * S, look.skin, -0.18);
   ctx.save();
   ctx.translate(head.x, head.y);
   ctx.rotate(face > 0 ? lookAng : -lookAng);
@@ -344,12 +394,18 @@ export function drawFlyer(ctx: CanvasRenderingContext2D, x: number, footY: numbe
     ctx.fill();
   }
   // Face.
-  const hg = ctx.createRadialGradient(hr * 0.3, -hr * 0.3, hr * 0.2, 0, 0, hr * 1.2);
-  hg.addColorStop(0, shade(look.skin, 0.12));
-  hg.addColorStop(1, skinD);
+  const hg = ctx.createRadialGradient(hr * 0.25, -hr * 0.42, hr * 0.05, 0, 0, hr * 1.05);
+  hg.addColorStop(0, shade(look.skin, 0.3));
+  hg.addColorStop(0.45, look.skin);
+  hg.addColorStop(1, shade(look.skin, -0.38));
   ctx.fillStyle = hg;
   ctx.beginPath();
   ctx.ellipse(0, 0, hr * 0.92, hr, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Cheek shading under the jaw, for depth.
+  ctx.fillStyle = 'rgba(60,20,0,0.14)';
+  ctx.beginPath();
+  ctx.ellipse(hr * 0.15, hr * 0.62, hr * 0.62, hr * 0.28, 0, 0, Math.PI * 2);
   ctx.fill();
   // Nose.
   ctx.beginPath();
@@ -433,16 +489,25 @@ export function drawFlyer(ctx: CanvasRenderingContext2D, x: number, footY: numbe
     ctx.arc(hr * 0.58, hr * 0.28, hr * 0.18, 0.3, 1.4);
     ctx.stroke();
   }
+  // Rim light round the back of the head.
+  ctx.strokeStyle = 'rgba(255,240,210,0.5)';
+  ctx.lineWidth = hr * 0.09;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, hr * 0.96, hr * 1.03, 0, Math.PI * 0.75, Math.PI * 1.3);
+  ctx.stroke();
   ctx.restore();
 
   // Front (string) arm.
   limb(ctx, frontSh, armFront.mid, 0.15 * S, look.shirt);
   const cuff = { x: frontSh.x + (armFront.mid.x - frontSh.x) * 0.8, y: frontSh.y + (armFront.mid.y - frontSh.y) * 0.8 };
-  limb(ctx, cuff, armFront.mid, 0.155 * S, shade(look.shirt, 0.3));
+  limb(ctx, cuff, armFront.mid, 0.155 * S, look.shirt, 0.3);
   limb(ctx, armFront.mid, armFront.end, 0.11 * S, look.skin);
-  ctx.fillStyle = look.skin;
+  const fist = ctx.createRadialGradient(armFront.end.x - 0.025 * S, armFront.end.y - 0.03 * S, 0, armFront.end.x, armFront.end.y, 0.075 * S);
+  fist.addColorStop(0, shade(look.skin, 0.25));
+  fist.addColorStop(1, shade(look.skin, -0.3));
+  ctx.fillStyle = fist;
   ctx.beginPath();
-  ctx.arc(armFront.end.x, armFront.end.y, 0.07 * S, 0, Math.PI * 2);
+  ctx.arc(armFront.end.x, armFront.end.y, 0.075 * S, 0, Math.PI * 2);
   ctx.fill();
   // Motion streaks on an attack.
   if (pose.strike || pose.evade) {

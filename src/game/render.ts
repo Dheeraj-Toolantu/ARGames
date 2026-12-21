@@ -127,21 +127,32 @@ function cloudSprite(c: Backdrop['clouds'][number], idx: number, r: number, th: 
   const g = cv.getContext('2d')!;
   const cx = W / 2;
   const base = H * 0.78;
-  // Body: every puff shares one vertical gradient, so the cloud is lit from
-  // above and shaded underneath like a real cumulus.
-  const grad = g.createLinearGradient(0, base - r * 2.2, 0, base);
-  grad.addColorStop(0, th.cloud[0]);
-  grad.addColorStop(0.55, th.cloud[0]);
-  grad.addColorStop(1, th.cloud[1]);
-  g.fillStyle = grad;
-  g.beginPath();
-  for (const p of c.puffs) {
+  // Body: each puff is a lit sphere, painted from the back (the towering tops)
+  // to the front (the low row), so every puff casts a soft shade on the one
+  // behind it and the cloud has real volume.
+  const order = [...c.puffs].sort((a, b) => b.dy - a.dy);
+  for (const p of order) {
     const px = cx + p.dx * r;
     const py = base - p.dy * r;
-    g.moveTo(px + p.r * r, py);
-    g.arc(px, py, p.r * r, 0, Math.PI * 2);
+    const R = p.r * r;
+    // A soft shade on the puffs behind, just outside this one.
+    const ao = g.createRadialGradient(px + R * 0.15, py + R * 0.1, R * 0.8, px + R * 0.15, py + R * 0.1, R * 1.25);
+    ao.addColorStop(0, 'rgba(60,70,100,0.14)');
+    ao.addColorStop(1, 'rgba(60,70,100,0)');
+    g.globalCompositeOperation = 'source-atop';
+    g.fillStyle = ao;
+    g.fillRect(px - R * 1.4, py - R * 1.4, R * 2.8, R * 2.8);
+    g.globalCompositeOperation = 'source-over';
+    const sph = g.createRadialGradient(px - R * 0.38, py - R * 0.45, R * 0.06, px, py, R);
+    sph.addColorStop(0, '#ffffff');
+    sph.addColorStop(0.45, th.cloud[0]);
+    sph.addColorStop(0.85, mix(th.cloud[0], th.cloud[1], 0.4));
+    sph.addColorStop(1, mix(th.cloud[0], th.cloud[1], 0.75));
+    g.fillStyle = sph;
+    g.beginPath();
+    g.arc(px, py, R, 0, Math.PI * 2);
+    g.fill();
   }
-  g.fill();
   // Flat, darker base.
   g.globalCompositeOperation = 'source-atop';
   const bg = g.createLinearGradient(0, base - r * 0.5, 0, base + r * 0.4);
@@ -259,6 +270,22 @@ export function drawSky2D(ctx: CanvasRenderingContext2D, w: number, h: number, t
   ctx.fillRect(0, horizon - h * 0.3, w, h * 0.3);
 }
 
+/** Mix two colours (hex or rgb()/rgba()), t = 0..1 towards b. */
+function mix(a: string, b: string, t: number): string {
+  const ca = rgbOf(a);
+  const cb = rgbOf(b);
+  const m = (i: number) => Math.round(ca[i] + (cb[i] - ca[i]) * t);
+  return `rgb(${m(0)},${m(1)},${m(2)})`;
+}
+function rgbOf(c: string): number[] {
+  if (c[0] === '#') {
+    const n = parseInt(c.slice(1, 7), 16);
+    return [n >> 16, (n >> 8) & 255, n & 255];
+  }
+  const m = c.match(/[\d.]+/g);
+  return m ? m.slice(0, 3).map(Number) : [255, 255, 255];
+}
+
 function shade(hex: string, k: number): string {
   // k < 0 darkens, k > 0 lightens.
   const n = parseInt(hex.slice(1), 16);
@@ -338,6 +365,38 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
       continue;
     }
     ctx.fillRect(bx, base - bh, bw, bh);
+    // 2.5D: the block has depth. We see the roof and the side facing the middle
+    // of the screen, receding towards the vanishing point.
+    {
+      const mid = bx + bw / 2;
+      const dir = mid < w / 2 ? 1 : -1;
+      const dx = dir * Math.min(bw * 0.5, bw * 0.12 + (Math.abs(mid - w / 2) / w) * bw * 0.8);
+      const dy = -Math.min(bw * 0.28, h * 0.012);
+      const top = base - bh;
+      const xe = dir > 0 ? bx + bw : bx;
+      const sideG = ctx.createLinearGradient(xe, 0, xe + dx, 0);
+      sideG.addColorStop(0, shade(col, -0.3));
+      sideG.addColorStop(1, shade(col, -0.18));
+      ctx.fillStyle = sideG;
+      ctx.beginPath();
+      ctx.moveTo(xe, top);
+      ctx.lineTo(xe + dx, top + dy);
+      ctx.lineTo(xe + dx, base + dy * 0.2);
+      ctx.lineTo(xe, base);
+      ctx.closePath();
+      ctx.fill();
+      if (b.kind === 0) {
+        ctx.fillStyle = shade(col, 0.22);
+        ctx.beginPath();
+        ctx.moveTo(bx, top);
+        ctx.lineTo(bx + bw, top);
+        ctx.lineTo(bx + bw + dx, top + dy);
+        ctx.lineTo(bx + dx, top + dy);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = body;
+    }
     if (b.kind === 1) {
       ctx.beginPath();
       ctx.arc(bx + bw / 2, base - bh, bw * 0.45, Math.PI, 0);
@@ -381,9 +440,12 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
       if (roof === 0) ctx.fillRect(bx + bw * 0.6, base - bh - h * 0.014, bw * 0.24, h * 0.014);
       else if (roof === 1) ctx.fillRect(bx + bw * 0.3, base - bh - h * 0.03, 1.5, h * 0.03);
     }
-    // Shaded side away from the sun.
-    ctx.fillStyle = 'rgba(0,0,0,0.16)';
-    ctx.fillRect(sunLeft ? bx + bw * 0.72 : bx, base - bh, bw * 0.28, bh);
+    // Light falls across the front face from the sun's side.
+    const lg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    lg.addColorStop(0, sunLeft ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.12)');
+    lg.addColorStop(1, sunLeft ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.1)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(bx, base - bh, bw, bh);
   }
   // Atmospheric depth: the bottom of the skyline melts into the haze.
   const mist = ctx.createLinearGradient(0, base - h * 0.12, 0, base);
@@ -404,6 +466,34 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
     const y0 = base + (h - base) * ((i / 6) ** 1.6);
     const y1 = base + (h - base) * (((i + 0.5) / 6) ** 1.6);
     ctx.fillRect(0, y0, w, y1 - y0);
+  }
+  // Perspective: field lines running away from you to a vanishing point above
+  // the horizon. The near ground pans faster than the far, so turning feels 3D.
+  {
+    const vx = w / 2;
+    const vy = base - h * 0.3;
+    const tcut = (h - base) / (h - vy);
+    const stepW = 0.16;
+    const first = Math.round(view.cx / stepW);
+    ctx.lineWidth = Math.max(1, h * 0.002);
+    for (let k = -14; k <= 14; k++) {
+      const X = (first + k) * stepW;
+      const xb = vx + (X - view.cx) * unit * 1.7;
+      const xt = xb + (vx - xb) * tcut;
+      if (Math.max(xb, xt) < -10 || Math.min(xb, xt) > w + 10) continue;
+      ctx.strokeStyle = (first + k) % 2 === 0 ? 'rgba(255,255,255,0.1)' : 'rgba(0,40,0,0.08)';
+      ctx.beginPath();
+      ctx.moveTo(xt, base);
+      ctx.lineTo(xb, h);
+      ctx.stroke();
+    }
+    // Depth shading: the near ground is darker, the far ground fades into the light.
+    const dg = ctx.createLinearGradient(0, base, 0, h);
+    dg.addColorStop(0, 'rgba(255,255,240,0.12)');
+    dg.addColorStop(0.5, 'rgba(0,0,0,0)');
+    dg.addColorStop(1, 'rgba(0,20,0,0.22)');
+    ctx.fillStyle = dg;
+    ctx.fillRect(0, base, w, h - base);
   }
   // Trees in front of the skyline: shaded canopies, lit from above.
   const leaf = theme === 'festival' ? ['#3c5236', '#1f2c1c'] : ['#4fa356', '#1f5f2b'];

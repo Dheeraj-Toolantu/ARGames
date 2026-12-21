@@ -6,7 +6,8 @@ export interface Settings {
   vibration: boolean;
   handTracking: boolean;
   occlusion: boolean;
-  motionLook: boolean;
+  /** 360° battle sky: look around the full circle (turn your phone). Off: a fixed arena. */
+  sky360: boolean;
   lowPower: boolean;
   sensitivity: number;
   /** On-screen controls: button size (0.8..1.3) and opacity (0.4..1). */
@@ -106,7 +107,7 @@ export const defaultSave = (): SaveData => ({
     vibration: true,
     handTracking: false,
     occlusion: true,
-    motionLook: true,
+    sky360: false,
     lowPower: false,
     sensitivity: 1,
     padSize: 1,

@@ -21,13 +21,13 @@ export interface NetPlayer {
   v: number;
 }
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 export type NetMsg =
   | { t: 'hello'; p: NetPlayer; ack?: boolean }
   | { t: 'ready'; ready: boolean }
   /** rules: the host's battle rules (durability or elimination). */
-  | { t: 'start'; seed: number; round: number; rules?: 'durability' | 'elimination' }
+  | { t: 'start'; seed: number; round: number; rules?: 'durability' | 'elimination'; sky360?: boolean }
   | { t: 'rematch' }
   | { t: 'bye' }
   | { t: 'ping'; ts: number }

@@ -43,6 +43,8 @@ export interface GameConfig {
   botStyle?: Style;
   /** Durability (damage builds up) or Elimination (one clean cut wins). */
   rules?: 'durability' | 'elimination';
+  /** 360° battle sky (all the way round, look with the gyro). Off: a fixed arena. */
+  sky360?: boolean;
 }
 
 /** Link to a friend's phone. The host runs the authoritative duel. */
@@ -158,7 +160,28 @@ interface FreeKite {
 
 const DT = 1 / 60;
 /** Half the distance between the two string anchors in a Friend Battle. */
-const NET_HALF_GAP = 0.13;
+const NET_HALF_GAP = 0.26;
+/** Each flyer can run this far either side of where they start (their marked zone). */
+export const ZONE_HALF = 0.22;
+/** With the 360° sky off, the battlefield is this wide either side of the middle. */
+export const ARENA_HALF = 1.2;
+
+/**
+ * One step of a flyer's run: moves only while a run button is held (input -1..1),
+ * eases in and stops dead when let go, and never leaves the zone around z.
+ */
+export function stepRun(a: number, v: number, input: number, z: number, dt: number, half = ZONE_HALF, top = 0.5 * 1.15) {
+  const want = input * top;
+  v += (want - v) * Math.min(1, dt * 6);
+  if (!input && Math.abs(v) < 0.02) v = 0;
+  a += v * dt;
+  const off = a - z;
+  if (Math.abs(off) > half) {
+    a = z + Math.sign(off) * half;
+    if (Math.sign(v) === Math.sign(off)) v = 0;
+  }
+  return { a, v };
+}
 /**
  * The sky wraps all the way round: WORLD_C world units = 360°. A portrait phone
  * screen (aspect ~0.5) then shows about 45°, close to a phone camera's view.
@@ -203,6 +226,11 @@ export class Game {
   private bax = 0;
   private pRun = 0;
   private bRun = 0;
+  /** Centre of each flyer's running zone. */
+  private pax0 = 0;
+  private bax0 = 0;
+  /** 360° sky on (look all round, no side walls). */
+  private wide: boolean;
   private orientBase: { a: number; b: number; side: boolean } | null = null;
   /** Camera heading when the gyro was last centred. */
   private cx0 = 0;
@@ -292,14 +320,15 @@ export class Game {
     this.wind = new Wind(cfg.level.wind, cfg.seed);
     this.bd = makeBackdrop(cfg.seed + cfg.level.id, WORLD_C, cfg.net?.role === 'guest');
     this.timeLeft = cfg.duration;
+    // AR always looks around the real sky with the gyro.
+    this.wide = !!cfg.sky360 || cfg.mode === 'ar';
     this.resize();
-    if (cfg.net) {
+    if (cfg.net || cfg.bot) {
       this.pax = -NET_HALF_GAP;
       this.bax = NET_HALF_GAP;
-    } else if (cfg.bot) {
-      this.pax = -this.aspect * 0.18;
-      this.bax = this.aspect * 0.28;
     }
+    this.pax0 = this.pax;
+    this.bax0 = this.bax;
     this.player = newKite(this.playerAnchor(), 1.15);
     this.pf = newFighter(cfg.kite.stringControl, cfg.style ?? 'tactical');
     if (cfg.bot) {
@@ -400,7 +429,7 @@ export class Game {
     this.pointer = null;
   };
   private onOrient = (e: DeviceOrientationEvent) => {
-    if (!this.cfg.settings.motionLook || e.alpha == null || e.beta == null) return;
+    if (!this.wide || e.alpha == null || e.beta == null) return;
     // Held sideways, the phone's tilt axes swap: re-centre whenever the screen turns.
     const sideways = this.W > this.H;
     if (!this.orientBase || this.orientBase.side !== sideways) {
@@ -525,8 +554,32 @@ export class Game {
     return { x: this.bax, y: this.cy - 0.06 };
   }
   private bounds() {
-    // No side walls: the sky goes all the way round.
-    return { ground: this.cy + GROUND_Y, ceiling: this.cy + CEILING_Y };
+    // 360°: no side walls, the sky goes all the way round. Otherwise a fixed arena.
+    if (this.wide) return { ground: this.cy + GROUND_Y, ceiling: this.cy + CEILING_Y };
+    return { ground: this.cy + GROUND_Y, ceiling: this.cy + CEILING_Y, left: -ARENA_HALF, right: ARENA_HALF };
+  }
+
+  /** Centre of a flyer's zone, on the same lap of the circle as the flyer. */
+  private zoneOf(who: 'p' | 'b') {
+    const a = who === 'p' ? this.pax : this.bax;
+    return a + wrapC((who === 'p' ? this.pax0 : this.bax0) - a);
+  }
+
+  /** Keep a flyer inside their marked zone; true when they are at its edge. */
+  private keepInZone(who: 'p' | 'b') {
+    const z = this.zoneOf(who);
+    const a = who === 'p' ? this.pax : this.bax;
+    const off = a - z;
+    if (Math.abs(off) <= ZONE_HALF) return false;
+    const fix = Math.sign(off) * ZONE_HALF - off;
+    if (who === 'p') {
+      this.pax += fix;
+      if (Math.sign(this.pRun) === Math.sign(off)) this.pRun = 0;
+    } else {
+      this.bax += fix;
+      if (Math.sign(this.bRun) === Math.sign(off)) this.bRun = 0;
+    }
+    return true;
   }
 
   /** Move a flyer, their kite and its tail by dx (keeps everyone on the same lap of the circle). */
@@ -564,32 +617,22 @@ export class Game {
       const off = Math.abs(wrapC(this.player.x - this.cx)) - this.aspect * 0.36;
       k = off > 0 ? 9 : 3.5;
     }
+    if (!this.wide) {
+      // Fixed battlefield: never look past its edges.
+      const lim = Math.max(0, ARENA_HALF - this.aspect / 2);
+      target = clamp(target, -lim, lim);
+    }
     this.cx += wrapC(target - this.cx) * Math.min(1, elapsed * k);
     this.cx = wrapC(this.cx);
     this.cy += (this.lookTarget.y - this.cy) * Math.min(1, elapsed * 8);
   }
 
-  /** Flyers run after their kites (or towards where you turn the phone). */
+  /** You run only while a run button (Q / E, right stick) is held, and only inside your zone. */
   private runFlyers(dt: number) {
-    let want = 0;
-    if (this.runIn) {
-      // You run your flyer yourself: the string drags the kite after you.
-      want = this.runIn * RUN * 1.15;
-    } else if (this.gyro) {
-      const d = wrapC(this.cx - this.pax);
-      if (Math.abs(d) > 0.04) want = Math.sign(d) * Math.min(RUN * 2.2, Math.abs(d) * 5);
-    } else {
-      const d = this.player.x - this.pax;
-      // Run when you steer that way; a kite only drifting on the wind pulls you along much later.
-      const c = this.ctrl;
-      const steer = c.target ? c.target.x - this.player.x : c.steerX;
-      // On a narrow (vertical) screen the flyer keeps closer under the kite, so both stay in view.
-      const near = Math.min(0.3, this.aspect * 0.42);
-      const lim = Math.sign(steer) === Math.sign(d) && Math.abs(steer) > 0.05 ? near : Math.min(0.8, this.aspect * 0.75);
-      if (Math.abs(d) > lim && this.player.crashed <= 0) want = Math.sign(d) * Math.min(RUN, (Math.abs(d) - lim) * 5);
-    }
-    this.pRun += (want - this.pRun) * Math.min(1, dt * 6);
-    this.pax += this.pRun * dt;
+    const input = this.player.crashed > 0 ? 0 : this.runIn;
+    const r = stepRun(this.pax, this.pRun, input, this.zoneOf('p'), dt, ZONE_HALF, RUN * 1.15);
+    this.pax = r.a;
+    this.pRun = r.v;
     // Keep you on the camera's lap of the circle, and the rival on yours.
     this.shiftFrame('p', wrapC(this.pax - this.cx) - (this.pax - this.cx));
     if (this.bot) this.shiftFrame('b', wrapC(this.bax - this.pax) - (this.bax - this.pax));
@@ -869,8 +912,7 @@ export class Game {
     const ba = this.botAnchor();
     const skill = def.skill;
 
-    // Rivals move about the 360° field: they stand beside you to fight, switch sides,
-    // and run off when they are losing, so you have to chase.
+    // Rivals step about inside their own zone: closer to you to fight, back to the far edge when losing.
     const gap = wrapC(this.pax - this.bax);
     brain.laneIn -= dt;
     if (brain.laneIn <= 0) {
@@ -879,7 +921,7 @@ export class Game {
     }
     if (brain.flee <= 0 && bf.hp < this.pf.hp - 12 && this.crossPt && this.rng() < dt * 0.35 * (0.4 + skill)) {
       brain.flee = 2.5 + this.rng() * 2.5;
-      this.onToast(`🏃 ${def.name} is running away! Chase the kite`);
+      this.onToast(`🛡️ ${def.name} is backing off: go after the kite!`);
     }
     let goal: number;
     if (brain.flee > 0) {
@@ -888,12 +930,15 @@ export class Game {
     } else {
       goal = this.bax + gap - brain.lane * 0.36;
     }
+    const z = this.zoneOf('b');
+    goal = clamp(goal, z - ZONE_HALF, z + ZONE_HALF);
     const d = goal - this.bax;
     // After running off they walk back slowly, so chasing them pays off.
     const pace = brain.flee > 0 || Math.abs(gap) < 0.9 ? 1 : 0.45;
     const want = Math.abs(d) > 0.05 ? Math.sign(d) * Math.min(RUN * (0.6 + 0.4 * skill) * pace, Math.abs(d) * 3) : 0;
     this.bRun += (want - this.bRun) * Math.min(1, dt * 5);
     this.bax += this.bRun * dt;
+    this.keepInZone('b');
     brain.flipIn -= dt;
     if (brain.flipIn <= 0) {
       brain.side *= -1;
@@ -1551,6 +1596,9 @@ export class Game {
     this.lastHp = { p: this.pf.hp, b: this.bf?.hp ?? 100 };
     this.hurtP = Math.max(0, this.hurtP - dt * 2.5);
     this.hurtB = Math.max(0, this.hurtB - dt * 2.5);
+    // Each flyer's zone: a raised rooftop terrace you can run along, flags at its limits.
+    this.drawZone('p', this.sxRel(this.player.x, this.zoneOf('p')), foot, S, '#2463eb');
+    if (this.bot) this.drawZone('b', this.sxRel(this.bot.x, this.zoneOf('b')), foot, S, '#c0392b');
     this.pLook ??= lookFor(this.cfg.avatar ?? '🧑', this.cfg.playerName ?? 'You', '#2463eb', this.cfg.kite.colors[0]);
     this.bHand = null;
     if (this.bot && this.botDef && this.cfg.bot) {
@@ -1593,6 +1641,87 @@ export class Game {
       down: p.crashed > 0 || this.endResult?.reason === 'was-cut',
       t: this.t,
     });
+  }
+
+  /** A 3D rooftop terrace under a flyer: the zone they can run in. */
+  private drawZone(who: 'p' | 'b', cxs: number, foot: number, S: number, team: string) {
+    const { ctx, W, H } = this;
+    const hw = ZONE_HALF * H + S * 0.35;
+    if (cxs + hw < -20 || cxs - hw > W + 20) return;
+    // Sides converge on the vanishing point above the horizon.
+    const vx = W / 2;
+    const vy = H * 0.56;
+    const back = foot - S * 0.55;
+    const k = (H - back) / (H - vy);
+    const toV = (x: number) => x + (vx - x) * k;
+    const fl = cxs - hw;
+    const fr = cxs + hw;
+    const bl = toV(fl);
+    const br = toV(fr);
+    // Front wall (the building's face below the roof).
+    const fw = ctx.createLinearGradient(0, back, 0, H);
+    fw.addColorStop(0, '#d8cbb3');
+    fw.addColorStop(1, '#9d8d72');
+    ctx.fillStyle = fw;
+    ctx.beginPath();
+    ctx.moveTo(bl, back);
+    ctx.lineTo(br, back);
+    ctx.lineTo(fr, H);
+    ctx.lineTo(fl, H);
+    ctx.closePath();
+    ctx.fill();
+    // Tiles running away from you.
+    ctx.strokeStyle = 'rgba(90,70,40,0.18)';
+    ctx.lineWidth = Math.max(1, H * 0.0015);
+    ctx.beginPath();
+    for (let i = 1; i < 8; i++) {
+      const xf = fl + ((fr - fl) * i) / 8;
+      ctx.moveTo(toV(xf), back);
+      ctx.lineTo(xf, H);
+    }
+    for (let j = 1; j < 3; j++) {
+      const y = back + (H - back) * (j / 3) ** 1.4;
+      const kk = (H - y) / (H - vy);
+      ctx.moveTo(fl + (vx - fl) * kk, y);
+      ctx.lineTo(fr + (vx - fr) * kk, y);
+    }
+    ctx.stroke();
+    // Back parapet: a low wall with a lit top edge, in the team colour.
+    const pw = S * 0.16;
+    ctx.fillStyle = '#b9a98c';
+    ctx.fillRect(bl, back - pw, br - bl, pw);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(bl, back - pw, br - bl, Math.max(1, pw * 0.22));
+    ctx.fillStyle = team;
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(bl, back - pw * 0.45, br - bl, pw * 0.2);
+    ctx.globalAlpha = 1;
+    // Side edges: darker, so the slab has thickness.
+    ctx.strokeStyle = 'rgba(70,50,30,0.45)';
+    ctx.lineWidth = Math.max(1.5, S * 0.05);
+    ctx.beginPath();
+    ctx.moveTo(bl, back);
+    ctx.lineTo(fl, H);
+    ctx.moveTo(br, back);
+    ctx.lineTo(fr, H);
+    ctx.stroke();
+    // Flag posts at the limits; the one you're pressed against flashes.
+    const off = (who === 'p' ? this.pax : this.bax) - this.zoneOf(who);
+    for (const side of [-1, 1]) {
+      const x = side < 0 ? bl : br;
+      const hot = Math.abs(off) > ZONE_HALF - 0.01 && Math.sign(off) === side;
+      const ph = S * 1.25;
+      ctx.fillStyle = '#6b4a2b';
+      ctx.fillRect(x - S * 0.03, back - ph, S * 0.06, ph);
+      const wave = Math.sin(this.t * 6 + side) * S * 0.05;
+      ctx.fillStyle = hot && Math.sin(this.t * 20) > 0 ? '#ffd23f' : team;
+      ctx.beginPath();
+      ctx.moveTo(x, back - ph);
+      ctx.quadraticCurveTo(x - side * S * 0.2, back - ph + S * 0.05 + wave, x - side * S * 0.36, back - ph + S * 0.12);
+      ctx.lineTo(x, back - ph + S * 0.28);
+      ctx.closePath();
+      ctx.fill();
+    }
   }
 
   private render() {

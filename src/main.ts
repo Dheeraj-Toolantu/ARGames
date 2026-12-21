@@ -322,9 +322,9 @@ function prepare(go: () => void) {
   });
 }
 
-async function requestMotionPermission() {
+async function requestMotionPermission(force = false) {
   const DOE = window.DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
-  if (S.save.settings.motionLook && typeof DOE?.requestPermission === 'function') {
+  if ((force || S.save.settings.sky360) && typeof DOE?.requestPermission === 'function') {
     try {
       await DOE.requestPermission();
     } catch {
@@ -346,7 +346,7 @@ function permissionScreen(go: () => void) {
     </div>`);
   onBack();
   $('#allow').addEventListener('click', async () => {
-    await requestMotionPermission();
+    await requestMotionPermission(true);
     try {
       S.stream = await openCamera('environment');
       S.video = await attachVideo(S.stream);
@@ -593,6 +593,7 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
     avatar: S.save.avatar,
     playerName: S.save.name,
     botStyle: opts.botStyle ?? (opts.bot ? aiStyle(opts.bot) : undefined),
+    sky360: opts.friend ? !!FB?.sky360 : opts.tutorial ? false : S.save.settings.sky360,
     rules: opts.friend ? (FB?.rules ?? 'durability') : opts.tutorial ? 'durability' : S.save.settings.battleRules,
   });
   S.game = game;
@@ -1340,7 +1341,7 @@ function settingsScreen() {
       ${sw('vibration', 'Vibration')}
       ${sw('handTracking', 'Fingertip Tracking', 'Control the kite with your index finger via camera (on-device ML). Flick up = jump, pinch = cut.')}
       ${sw('occlusion', 'AR Occlusion', 'Kites fly behind trees and buildings seen by the camera')}
-      ${sw('motionLook', '360° Motion Look', 'Turn your phone (or yourself) to look around the 360° sky and run with your kite. Off: the view follows your kite.')}
+      ${sw('sky360', '360° Battle Sky', 'On: the battle sky goes all the way round you; turn your phone to look around. Off (default): a fixed battlefield that stays in front of you.')}
       ${sw('lowPower', 'Battery Saver', 'Fewer effects and less frequent scene analysis')}
       ${nearbyAvailable() ? sw('showNearby', 'Show Me to Nearby Players', 'Players within ~2 km see your name, avatar and rough area (~200 m) and can challenge you. GPS mode only.') : ''}
       <div class="setting"><span>Steering Sensitivity</span><input type="range" min="0.5" max="1.6" step="0.1" value="${st.sensitivity}" id="sens" /></div>
@@ -1365,6 +1366,7 @@ function settingsScreen() {
       if (k === 'sound') setSound(st.sound);
       if (k === 'showNearby') nearbySync();
       if (k === 'music') setMusic(st.music);
+      if (k === 'sky360' && st.sky360) void requestMotionPermission();
       if (k === 'handTracking' && !st.handTracking) {
         S.hand?.close();
         S.hand = null;
@@ -2320,7 +2322,8 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
       '🩹 <b>Damage</b>: 0–25% normal · 25–50% slight wobble · 50–75% hard to control · 75–100% critical. At 100% your string is cut. In <b>✂️ Elimination</b> rules (Settings) one clean cut wins.',
       '🎭 <b>Styles</b>: ⚔️ Aggressive hits hard but burns fuel. 🛡️ Defensive survives longer but hits softer. 🎯 Tactical is balanced, with the hardest counter-cuts, but its openings are short.',
       '🏃 <b>Run</b> with the ◀🏃 ▶🏃 buttons (keys Q / E). The string drags your kite after you. Run <b>away</b> from your kite and the string tightens and it climbs; run <b>towards</b> it and the line goes slack and it sinks. Your flyer acts out every move: lunging on an attack, bracing when a strike is coming, ducking on a dodge.',
-      '🔄 The battle sky goes <b>all the way round</b>. Turn your phone (or spin round) to look around; red arrows on the screen edge show where the rival is. Your flyer runs after your kite, and rivals run too: when one runs away, <b>chase it</b>!',
+      '🏠 Each flyer stands on their own <b>rooftop</b> and can only run within it (flags mark the edges). Your flyer stays put unless you hold a run button.',
+      '🔄 <b>360° Battle Sky</b> (Settings, off by default): the sky goes all the way round. Turn your phone to look around; red arrows on the screen edge show where the rival is. Off: a fixed battlefield with edges.',
       '🔥 <b>Astra</b> fills as you saw, CUT and grab fuel. When it glows, tap it: 5 seconds of double-strength string.',
       '💨 Keep an eye on <b>Air fuel</b>. Fly through blue wind orbs to refill, or your kite loses lift.',
       '⌨️ Keyboard: WASD steer · Q/E run · J pull · K cut · L dheel · Shift dive · Space tug · U power · I astra · P pause. 🎮 Gamepads work too (right stick runs).',
@@ -2333,7 +2336,7 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
       '🕹️ Use the <b>stick</b> on the left to steer. The kite flies where its nose points, so turns swoop like a real patang.',
       '💨 Kites fly on <b>Air fuel</b>. It slowly runs down; fly through the swirling <b>blue wind orbs</b> to refill. Empty = the kite sinks.',
       '🪚 Hold <b>Pull</b> to reel in and dart faster (burns more fuel). <b>⬆️ Tug</b> jerks it up. <b>💨 Dive</b> swoops fast. Hold <b>🪢 Dheel</b> to let the line out.',
-      '🏃 Hold ◀🏃 or ▶🏃 (Q / E) to run. Running away from the kite lifts it like a launch run; running towards it lets it drop. The string drags the kite after you.',
+      '🏃 Hold ◀🏃 or ▶🏃 (Q / E) to run along your rooftop (your flyer never moves on their own). Running away from the kite lifts it like a launch run; running towards it lets it drop. The string drags the kite after you.',
       '🪙 Fly through coins to collect them before the time runs out. You can also drag a finger on the sky to steer.',
       '⌨️ Keyboard: WASD steer · Q/E run · J pull · Space tug · Shift dive · L dheel. 🎮 Gamepads work too.',
     ],
@@ -2825,6 +2828,8 @@ interface FriendState {
   onChange: () => void;
   /** Battle rules for the current round (the host's choice). */
   rules?: 'durability' | 'elimination';
+  /** 360° sky for the current round (the host's choice). */
+  sky360?: boolean;
 }
 let FB: FriendState | null = null;
 const FRIEND_LEVEL: LevelDef = { ...LEVELS[2], id: 3, title: 'Friend Battle', subtitle: 'Live 1 vs 1', duration: 90, bots: [], hint: 'Cross strings, hold PULL to saw and tap CUT. Losing? DHEEL or DIVE. Astra glowing? Tap it!' };
@@ -2885,6 +2890,7 @@ function bindRoom(room: Room) {
           if (!fb.meReady) return;
           fb.round = m.round;
           fb.rules = m.rules === 'elimination' ? 'elimination' : 'durability';
+          fb.sky360 = m.sky360 === true;
           startFriendGame(m.seed >>> 0);
         }
         return;
@@ -3085,7 +3091,8 @@ function friendLobby(): void {
         const seed = (Math.random() * 2 ** 32) >>> 0;
         fb.round++;
         fb.rules = S.save.settings.battleRules;
-        room.send({ t: 'start', seed, round: fb.round, rules: fb.rules });
+        fb.sky360 = S.save.settings.sky360;
+        room.send({ t: 'start', seed, round: fb.round, rules: fb.rules, sky360: fb.sky360 });
         startFriendGame(seed);
       });
     } else if (fb.meReady) {
