@@ -71,6 +71,10 @@ export interface GameResult {
 }
 
 export interface Hud {
+  /** 360° sky on. */
+  sky360: boolean;
+  /** Kites on screen (CSS px from the canvas's top left), so the HUD can turn see-through over them. */
+  kites: { x: number; y: number }[];
   score: number;
   coins: number;
   goal: number;
@@ -231,6 +235,11 @@ export class Game {
   private bax0 = 0;
   /** 360° sky on (look all round, no side walls). */
   private wide: boolean;
+  /** How far a flyer can run either side of their zone centre. */
+  private zoneHalf = ZONE_HALF;
+  /** Screen layout in world units: top = highest a kite may fly (under the HUD), floor = roof line height. */
+  private stageTop = 1;
+  private floorW = 0;
   private orientBase: { a: number; b: number; side: boolean } | null = null;
   /** Camera heading when the gyro was last centred. */
   private cx0 = 0;
@@ -247,7 +256,7 @@ export class Game {
   private crossPt: Pt | null = null;
   private sawEdge = 0;
   // Friend Battle state.
-  private remote: { dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; md?: number; ax?: number; at: number } | null = null;
+  private remote: { dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; md?: number; ax?: number; zo?: number; hw?: number; at: number } | null = null;
   private remoteCut = false;
   private netSendIn = 0;
   private duelSendIn = 0;
@@ -548,15 +557,45 @@ export class Game {
 
   /** Your hand (the string's end): where you stand, just under the bottom of the view. */
   private playerAnchor(): Pt {
-    return { x: this.pax, y: this.cy - 0.06 };
+    return { x: this.pax, y: this.cy + this.floorW - 0.06 };
   }
   private botAnchor(): Pt {
-    return { x: this.bax, y: this.cy - 0.06 };
+    return { x: this.bax, y: this.cy + this.floorW - 0.06 };
   }
   private bounds() {
     // 360°: no side walls, the sky goes all the way round. Otherwise a fixed arena.
-    if (this.wide) return { ground: this.cy + GROUND_Y, ceiling: this.cy + CEILING_Y };
-    return { ground: this.cy + GROUND_Y, ceiling: this.cy + CEILING_Y, left: -ARENA_HALF, right: ARENA_HALF };
+    const ground = this.cy + this.floorW + GROUND_Y;
+    // Kites never fly up behind the status bar.
+    const ceiling = this.cy + Math.max(this.floorW + 0.3, Math.min(CEILING_Y, this.stageTop - 0.05));
+    if (this.wide) return { ground, ceiling };
+    // Fixed battlefield: the screen's own edges are the walls.
+    const half = Math.min(ARENA_HALF, this.aspect / 2 - 0.02);
+    return { ground, ceiling, left: -half, right: half };
+  }
+
+  /**
+   * The page tells the game where its HUD and buttons are (CSS px from the canvas
+   * edges): top = bottom of the status bar, floor = how high the roof line must be
+   * to clear the buttons, left / right = where the two flyers stand (screen x).
+   * With the 360° sky off, the flyers stand in the corners and the view is fixed.
+   */
+  setStage(st: { top: number; floor: number; left: number; right: number }) {
+    const k = this.dpr / this.H;
+    this.stageTop = 1 - st.top * k;
+    if (this.wide) return;
+    this.floorW = Math.max(0, st.floor * k);
+    const half = this.aspect / 2;
+    const L = st.left * k - half;
+    const R = st.right * k - half;
+    this.zoneHalf = clamp((R - L) * 0.12, 0.04, ZONE_HALF);
+    const p0 = L + this.zoneHalf;
+    const b0 = R - this.zoneHalf;
+    this.shiftFrame('p', p0 - this.pax0);
+    this.pax0 = p0;
+    if (this.bot) this.shiftFrame('b', b0 - this.bax0);
+    this.bax0 = b0;
+    this.keepInZone('p');
+    if (this.bot) this.keepInZone('b');
   }
 
   /** Centre of a flyer's zone, on the same lap of the circle as the flyer. */
@@ -570,8 +609,8 @@ export class Game {
     const z = this.zoneOf(who);
     const a = who === 'p' ? this.pax : this.bax;
     const off = a - z;
-    if (Math.abs(off) <= ZONE_HALF) return false;
-    const fix = Math.sign(off) * ZONE_HALF - off;
+    if (Math.abs(off) <= this.zoneHalf) return false;
+    const fix = Math.sign(off) * this.zoneHalf - off;
     if (who === 'p') {
       this.pax += fix;
       if (Math.sign(this.pRun) === Math.sign(off)) this.pRun = 0;
@@ -598,6 +637,12 @@ export class Game {
 
   /** Camera: the gyroscope when you turn the phone, otherwise it follows your kite (and the rival when close). */
   private updateCamera(elapsed: number) {
+    if (!this.wide) {
+      // Fixed battlefield: the whole fight is on one screen.
+      this.cx = 0;
+      this.cy += (this.lookTarget.y - this.cy) * Math.min(1, elapsed * 8);
+      return;
+    }
     let target: number;
     let k: number;
     if (this.gyro) {
@@ -630,7 +675,7 @@ export class Game {
   /** You run only while a run button (Q / E, right stick) is held, and only inside your zone. */
   private runFlyers(dt: number) {
     const input = this.player.crashed > 0 ? 0 : this.runIn;
-    const r = stepRun(this.pax, this.pRun, input, this.zoneOf('p'), dt, ZONE_HALF, RUN * 1.15);
+    const r = stepRun(this.pax, this.pRun, input, this.zoneOf('p'), dt, this.zoneHalf, RUN * 1.15);
     this.pax = r.a;
     this.pRun = r.v;
     // Keep you on the camera's lap of the circle, and the rival on yours.
@@ -931,7 +976,7 @@ export class Game {
       goal = this.bax + gap - brain.lane * 0.36;
     }
     const z = this.zoneOf('b');
-    goal = clamp(goal, z - ZONE_HALF, z + ZONE_HALF);
+    goal = clamp(goal, z - this.zoneHalf, z + this.zoneHalf);
     const d = goal - this.bax;
     // After running off they walk back slowly, so chasing them pays off.
     const pace = brain.flee > 0 || Math.abs(gap) < 0.9 ? 1 : 0.45;
@@ -1231,7 +1276,7 @@ export class Game {
       const p = this.player;
       const r3 = (v: number) => Math.round(v * 1000) / 1000;
       const evading = p.diving > 0 || this.pf.evade > 0;
-      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: (this.active.speed > 0 ? 1 : 0) | (this.astraOn > 0 ? 2 : 0), md: (p.slack ? 1 : 0) | (evading ? 2 : 0) | (p.pulling ? 4 : 0), ax: r3(this.pax) });
+      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: (this.active.speed > 0 ? 1 : 0) | (this.astraOn > 0 ? 2 : 0), md: (p.slack ? 1 : 0) | (evading ? 2 : 0) | (p.pulling ? 4 : 0), ax: r3(this.pax), zo: r3((this.pax - this.pax0) / this.zoneHalf), hw: r3(this.aspect / 2) });
     }
   }
 
@@ -1241,13 +1286,19 @@ export class Game {
     const bot = this.bot;
     if (!r || !bot) return;
     // The friend's view is mirrored, so their spot on the circle is at -ax in ours.
-    if (r.ax != null) {
+    // Fixed battlefield: the friend stands in our right corner; screens can differ
+    // in width, so their sideways moves are scaled to ours.
+    const ks = !this.wide && r.hw ? this.aspect / 2 / r.hw : 1;
+    if (!this.wide && r.zo != null) {
+      const target = this.bax0 - r.zo * this.zoneHalf;
+      this.bax += (target - this.bax) * Math.min(1, dt * 18);
+    } else if (r.ax != null) {
       const target = this.pax + wrapC(-r.ax - this.pax);
       this.bax += wrapC(target - this.bax) * Math.min(1, dt * 18);
     }
     const ba = this.botAnchor();
     const age = Math.min(0.15, this.t - r.at);
-    const tx = ba.x - (r.dx + r.vx * age);
+    const tx = ba.x - (r.dx + r.vx * age) * ks;
     const ty = ba.y + r.dy + r.vy * age;
     const k = Math.min(1, dt * 18);
     // Snap on big jumps (relaunch after a crash) instead of sliding across the sky.
@@ -1258,7 +1309,7 @@ export class Game {
       bot.x += (tx - bot.x) * k;
       bot.y += (ty - bot.y) * k;
     }
-    bot.vx = -r.vx;
+    bot.vx = -r.vx * ks;
     bot.vy = r.vy;
     bot.angle = -r.a;
     bot.tension = r.tn;
@@ -1435,7 +1486,10 @@ export class Game {
     else if (r < fuelChance + 0.22) type = 'gem';
     for (let attempt = 0; attempt < 14; attempt++) {
       const u = 0.08 + this.rng() * 0.84;
-      const v = 0.08 + this.rng() * 0.55; // upper part of the view only
+      // Open sky only: under the status bar and above the flyers.
+      const vTop = 1 - this.stageTop + 0.05;
+      const vBot = Math.max(vTop + 0.15, 1 - this.floorW - 0.25);
+      const v = vTop + this.rng() * (vBot - vTop);
       // In AR, only spawn where the camera sees open sky (BRD 6.4).
       if (this.cfg.mode === 'ar' && this.scene && !isSkyAt(this.scene, u, v)) continue;
       const x = this.left + u * this.aspect;
@@ -1588,7 +1642,7 @@ export class Game {
     const { ctx, H } = this;
     // Bigger on a short (horizontal) screen so the flyers stay readable.
     const S = H * (this.W > this.H ? 0.072 : 0.052);
-    const foot = H * 0.975;
+    const foot = H * 0.975 - this.floorW * H;
     // A drop in string strength makes that flyer flinch.
     const dt = 1 / 60;
     if (this.pf.hp < this.lastHp.p - 0.4) this.hurtP = 1;
@@ -1646,28 +1700,36 @@ export class Game {
   /** A 3D rooftop terrace under a flyer: the zone they can run in. */
   private drawZone(who: 'p' | 'b', cxs: number, foot: number, S: number, team: string) {
     const { ctx, W, H } = this;
-    const hw = ZONE_HALF * H + S * 0.35;
+    const hw = this.zoneHalf * H + S * 0.45;
     if (cxs + hw < -20 || cxs - hw > W + 20) return;
-    // Sides converge on the vanishing point above the horizon.
+    // Sides converge on a vanishing point above the horizon.
     const vx = W / 2;
-    const vy = H * 0.56;
+    const vy = foot - H * 0.42;
     const back = foot - S * 0.55;
-    const k = (H - back) / (H - vy);
+    // The roof's front edge: off the bottom of the screen, or (when the roof is
+    // raised above the buttons) a ledge with the building's face below it.
+    const ledge = Math.min(H + 2, foot + S * 0.45);
+    let fl = cxs - hw;
+    let fr = cxs + hw;
+    // With the fixed battlefield the terraces run out to the screen corners.
+    if (!this.wide) {
+      if (who === 'p') fl = Math.min(fl, -S);
+      else fr = Math.max(fr, W + S);
+    }
+    const k = (ledge - back) / (ledge - vy);
     const toV = (x: number) => x + (vx - x) * k;
-    const fl = cxs - hw;
-    const fr = cxs + hw;
     const bl = toV(fl);
     const br = toV(fr);
-    // Front wall (the building's face below the roof).
-    const fw = ctx.createLinearGradient(0, back, 0, H);
+    // Roof surface.
+    const fw = ctx.createLinearGradient(0, back, 0, ledge);
     fw.addColorStop(0, '#d8cbb3');
-    fw.addColorStop(1, '#9d8d72');
+    fw.addColorStop(1, '#a8977a');
     ctx.fillStyle = fw;
     ctx.beginPath();
     ctx.moveTo(bl, back);
     ctx.lineTo(br, back);
-    ctx.lineTo(fr, H);
-    ctx.lineTo(fl, H);
+    ctx.lineTo(fr, ledge);
+    ctx.lineTo(fl, ledge);
     ctx.closePath();
     ctx.fill();
     // Tiles running away from you.
@@ -1677,15 +1739,52 @@ export class Game {
     for (let i = 1; i < 8; i++) {
       const xf = fl + ((fr - fl) * i) / 8;
       ctx.moveTo(toV(xf), back);
-      ctx.lineTo(xf, H);
+      ctx.lineTo(xf, ledge);
     }
     for (let j = 1; j < 3; j++) {
-      const y = back + (H - back) * (j / 3) ** 1.4;
-      const kk = (H - y) / (H - vy);
+      const y = back + (ledge - back) * (j / 3) ** 1.4;
+      const kk = (ledge - y) / (ledge - vy);
       ctx.moveTo(fl + (vx - fl) * kk, y);
       ctx.lineTo(fr + (vx - fr) * kk, y);
     }
     ctx.stroke();
+    if (ledge < H) {
+      // The building below the roof: a lit front face with windows, and a shaded
+      // side face turned towards the middle of the screen.
+      const inner = who === 'p' ? fr : fl;
+      const dir = who === 'p' ? 1 : -1;
+      const depth = S * 0.5 * dir;
+      ctx.fillStyle = '#7d6a55';
+      ctx.beginPath();
+      ctx.moveTo(inner, ledge);
+      ctx.lineTo(inner + depth, ledge - S * 0.25);
+      ctx.lineTo(inner + depth, H);
+      ctx.lineTo(inner, H);
+      ctx.closePath();
+      ctx.fill();
+      const face = ctx.createLinearGradient(0, ledge, 0, H);
+      face.addColorStop(0, '#c9b393');
+      face.addColorStop(1, '#8f7a5f');
+      ctx.fillStyle = face;
+      ctx.fillRect(fl, ledge, fr - fl, H - ledge);
+      // Ledge lip.
+      ctx.fillStyle = '#efe4cf';
+      ctx.fillRect(fl, ledge, fr - fl, Math.max(2, S * 0.08));
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      ctx.fillRect(fl, ledge + S * 0.08, fr - fl, S * 0.06);
+      // Windows.
+      const ww = S * 0.42;
+      const wh = S * 0.55;
+      for (let y = ledge + S * 0.45; y < H - wh * 0.5; y += wh * 1.9) {
+        for (let x = fl + S * 0.35; x < fr - ww; x += ww * 2.1) {
+          const lit = ((Math.floor(x / ww) * 7 + Math.floor(y / wh) * 3) % 5) === 0;
+          ctx.fillStyle = lit ? 'rgba(255,214,140,0.85)' : 'rgba(40,55,80,0.55)';
+          ctx.fillRect(x, y, ww, wh);
+          ctx.fillStyle = 'rgba(255,255,255,0.25)';
+          ctx.fillRect(x, y, ww, Math.max(1, wh * 0.12));
+        }
+      }
+    }
     // Back parapet: a low wall with a lit top edge, in the team colour.
     const pw = S * 0.16;
     ctx.fillStyle = '#b9a98c';
@@ -1696,20 +1795,13 @@ export class Game {
     ctx.globalAlpha = 0.85;
     ctx.fillRect(bl, back - pw * 0.45, br - bl, pw * 0.2);
     ctx.globalAlpha = 1;
-    // Side edges: darker, so the slab has thickness.
-    ctx.strokeStyle = 'rgba(70,50,30,0.45)';
-    ctx.lineWidth = Math.max(1.5, S * 0.05);
-    ctx.beginPath();
-    ctx.moveTo(bl, back);
-    ctx.lineTo(fl, H);
-    ctx.moveTo(br, back);
-    ctx.lineTo(fr, H);
-    ctx.stroke();
-    // Flag posts at the limits; the one you're pressed against flashes.
+    // Flag posts at the limits of the run; the one you're pressed against flashes.
     const off = (who === 'p' ? this.pax : this.bax) - this.zoneOf(who);
+    const zl = cxs - this.zoneHalf * H - S * 0.3;
+    const zr = cxs + this.zoneHalf * H + S * 0.3;
     for (const side of [-1, 1]) {
-      const x = side < 0 ? bl : br;
-      const hot = Math.abs(off) > ZONE_HALF - 0.01 && Math.sign(off) === side;
+      const x = toV(side < 0 ? zl : zr);
+      const hot = Math.abs(off) > this.zoneHalf - 0.01 && Math.sign(off) === side;
       const ph = S * 1.25;
       ctx.fillStyle = '#6b4a2b';
       ctx.fillRect(x - S * 0.03, back - ph, S * 0.06, ph);
@@ -1734,11 +1826,11 @@ export class Game {
       ctx.fillStyle = 'rgba(80,140,255,0.06)';
       ctx.fillRect(0, 0, W, H);
     } else {
-      drawSky2D(ctx, W, H, this.cfg.level.theme, this.bd, this.t, this.windNow.x, { cx: this.cx, span: this.aspect, C: WORLD_C });
+      drawSky2D(ctx, W, H, this.cfg.level.theme, this.bd, this.t, this.windNow.x, { cx: this.cx, span: this.aspect, C: WORLD_C, horizon: 0.86 - this.floorW });
     }
     this.drawWindStreaks();
     if (!ar) {
-      drawGround2D(ctx, W, H, this.cfg.level.theme, this.bd, { cx: this.cx, span: this.aspect, C: WORLD_C });
+      drawGround2D(ctx, W, H, this.cfg.level.theme, this.bd, { cx: this.cx, span: this.aspect, C: WORLD_C, horizon: 0.86 - this.floorW, compass: this.wide });
       this.drawFlyers();
     }
 
@@ -2077,6 +2169,8 @@ export class Game {
       handSeen: !!this.cfg.hand?.state.tip,
       cutReady: this.pf.cutCooldown <= 0,
       sawEdge: this.sawEdge,
+      sky360: this.wide,
+      kites: [this.player, this.bot].filter((k): k is KiteBody => !!k).map((k) => ({ x: this.sx(k.x) / this.dpr, y: this.sy(k.y) / this.dpr })),
     });
   }
 

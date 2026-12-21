@@ -31,7 +31,7 @@ The on-screen controls follow the same layout as Yodhha: a floating **stick** un
 **Air fuel 💨:** kites fly on air fuel. It runs down slowly in flight and faster when you pull, tug or dive. Fly through the swirling **blue wind orbs** to refill. With an empty tank the kite loses lift and sinks; after a crash it relaunches with a little emergency fuel. AI rivals need fuel too.
 
 **Battlefield and 360° sky:** each flyer stands on a rooftop terrace (their zone) and can only run along it; flags mark its edges. Flyers move only while you hold a run button (or Q / E, or the right stick); they never walk on their own. Bots step about inside their own zone too.
-- **360° Battle Sky** is off by default: the battle is a fixed field with edges, and the view stays in front of you.
+- **360° Battle Sky** is off by default: the whole battle fits on one screen. You stand in the bottom-left corner and your rival in the bottom-right, so the sky between you stays clear. On a tall (vertical) screen the two of you stand on rooftops just above the buttons. On a wide (horizontal) screen you stand on the ground just inside the two groups of buttons. The screen edges are the walls.
 - Turn it on in Settings and the sky goes all the way round (a panorama with landmarks: a temple to the north, a TV tower to the east, a palace to the south, a minaret to the west). Turn your phone, or turn round yourself, to look around. Arrows on the screen edge show where an off-screen kite is.
 - In a Friend Battle the room creator's setting is used for both players.
 
@@ -50,7 +50,9 @@ The on-screen controls follow the same layout as Yodhha: a floating **stick** un
 - Running **away** from the kite tightens the string and makes extra wind over the sail, so the kite climbs (a launch run).
 - Running **towards** it lets the line go slack, so the kite sinks and falls back downwind.
 - Rivals' flyers run the same way, under the same physics, inside their own zone.
-- The camera frames your kite and your flyer together. A tag on the bottom edge points to a flyer who is off screen.
+- In the 360° sky the camera frames your kite and your flyer together. A tag on the bottom edge points to a flyer who is off screen.
+
+**Status strip:** time, damage, wind, air fuel and string tension sit in one slim strip at the top: one row on a wide screen, two on a tall one. Kites never fly up behind it. Any status chip, tip or message that a kite passes behind turns see-through, and the round-start tip steps aside while a combat call (strike, dodge, cut) is showing.
 
 **Flight:** the kite flies where its nose points and turns at a rate set by its agility, so it swoops in arcs like a real patang. The tail is a simulated rope, the sail flutters in gusts, and a let-out line sags and blows downwind.
 

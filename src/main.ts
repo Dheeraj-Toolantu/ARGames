@@ -523,28 +523,25 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
     `<div class="game">
       <canvas class="main"></canvas>
       <div class="hud${isDuel ? ' duel' : ''}">
-        <div class="top">
-          <div class="pill"><span>${S.save.avatar}</span> Rank ${levelOf(S.save.xp)}</div>
-          <div class="pill" id="timer">⏱ 0:00</div>
-          <div class="grow"></div>
-          <div class="pill">⭐ <span id="score">0</span></div>
-          <button class="round sm" id="pause" aria-label="Pause">❚❚</button>
-        </div>
-        <div class="hud-left${isDuel ? ' duel' : ''}" style="position:absolute;left:10px;top:calc(56px + var(--safe-top));display:grid;gap:6px;pointer-events:none">
-          <div class="pill" id="wind">🌬️ Wind 0 km/h</div>
-          ${S.mode === 'ar' ? '<div class="pill" id="scene">🔍 Scanning…</div>' : ''}
-          ${opts.zone ? `<div class="pill">📍 ${esc(opts.zone.name)}</div>` : ''}
-          <div class="pill hp fuel" id="fuelpill"><span>💨 Air fuel</span><div class="meter sky"><i id="fuel" style="width:100%"></i></div></div>
-          <div class="pill tension" id="tenspill"><span>🧵 <em id="tenstxt">Optimal</em></span><div class="tmeter"><i class="z-slack"></i><i class="z-ok"></i><i class="z-tight"></i><b id="tensneedle"></b></div></div>
-          <div class="pill windfx hidden" id="windfx"></div>
-        </div>
-        ${isDuel ? `<div class="vsbar">
-            <div class="vs-side"><b>You</b><div class="meter"><i id="php" style="width:100%"></i></div><span id="phpn">0%</span></div>
+        <div class="top strip" id="strip">
+          <div class="pill t-timer" id="timer">⏱ 0:00</div>
+          ${isDuel ? `<div class="vsbar">
+            <div class="vs-side"><b>You</b><div class="meter"><i id="php" style="width:100%"></i></div><span id="phpn">0%</span><em class="vs-cond" id="pcond">🟢</em></div>
             <div class="vs-mid">VS</div>
-            <div class="vs-side r"><span id="bhpn">0%</span><div class="meter red"><i id="bhp" style="width:100%"></i></div><b>${esc(opts.bot?.name ?? 'Rival')}</b></div>
-            <div class="vs-cond" id="pcond">🟢 Normal</div><div class="vs-rules" id="vsrules"></div><div class="vs-cond r" id="bcond">🟢 Normal</div>
-          </div>` : ''}
-        ${!isDuel ? `<div class="goal"><div class="row between small"><b>🪙 ${L.goalCoins >= 9999 ? 'Free flight' : `Collect ${L.goalCoins} coins`}</b><b id="goaltxt">0 / ${L.goalCoins}</b></div><div class="meter gold" style="margin-top:6px"><i id="goalbar"></i></div></div>` : ''}
+            <div class="vs-side r"><em class="vs-cond r" id="bcond">🟢</em><span id="bhpn">0%</span><div class="meter red"><i id="bhp" style="width:100%"></i></div><b>${esc(opts.bot?.name ?? 'Rival')}</b></div>
+          </div>` : `<div class="goal"><b>🪙 <span id="goaltxt">0 / ${L.goalCoins}</span></b><div class="meter gold"><i id="goalbar"></i></div></div>`}
+          ${isDuel ? '' : '<div class="pill t-score">⭐ <span id="score">0</span></div>'}
+          <button class="round sm t-pause" id="pause" aria-label="Pause">❚❚</button>
+          <div class="brk"></div>
+          <div class="chips">
+            <div class="chip" id="wind">🌬️ 0</div>
+            ${S.mode === 'ar' ? '<div class="chip" id="scene">🔍 Scanning…</div>' : ''}
+            ${opts.zone ? `<div class="chip">📍 ${esc(opts.zone.name)}</div>` : ''}
+            <div class="chip fuel" id="fuelpill" title="Air fuel"><span>💨</span><div class="meter sky"><i id="fuel" style="width:100%"></i></div></div>
+            <div class="chip tension" id="tenspill" title="String tension"><span>🧵 <em id="tenstxt">OK</em></span><div class="tmeter"><i class="z-slack"></i><i class="z-ok"></i><i class="z-tight"></i><b id="tensneedle"></b></div></div>
+          </div>
+        </div>
+        <div class="windfx hidden" id="windfx"></div>
         <div class="hint" id="hint">👆 ${esc(L.hint)}</div>
         ${padHtml(isDuel, L.powerUps)}
         <div class="banner hidden" id="banner"></div>
@@ -615,6 +612,58 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
 
   game.onToast = (m) => toast(m, 1500);
   game.onHud = (h: Hud) => updateHud(root, h, L, isDuel);
+  // Tell the game where the status bar and the buttons are, so the flyers stand in
+  // the corners clear of the buttons and kites stay below the status bar.
+  const layoutStage = () => {
+    const cv = canvas.getBoundingClientRect();
+    const strip = root.querySelector('#strip')?.getBoundingClientRect();
+    if (!cv.width || !strip) return;
+    const hudEl = root.querySelector<HTMLElement>('.hud');
+    hudEl?.style.setProperty('--band', `${Math.round(strip.bottom - cv.top)}px`);
+    const W = cv.width;
+    const H = cv.height;
+    const portrait = H > W;
+    const rects = [...root.querySelectorAll<HTMLElement>('.pad .tb, .pad .stick')].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
+    // About half a flyer's width, so they stand fully on screen.
+    const half = H * (portrait ? 0.052 : 0.072) * 0.8;
+    let floor = 0;
+    let left = half + 4;
+    let right = W - half - 4;
+    if (portrait) {
+      // Tall screen: the buttons fill the bottom corners, so the flyers stand on
+      // rooftops just above them.
+      const col = half * 2.4;
+      for (const r of rects) if (r.left - cv.left < col || r.right - cv.left > W - col) floor = Math.max(floor, cv.bottom - r.top + 6);
+      floor = Math.min(floor, H * 0.42);
+    } else {
+      // Wide screen: the flyers stand on the ground, just inside the two button clusters.
+      const tall = H * 0.3;
+      let l = 0;
+      let rr = W;
+      for (const r of rects) {
+        if (r.bottom - cv.top < H - tall) continue;
+        if ((r.left + r.right) / 2 - cv.left < W / 2) l = Math.max(l, r.right - cv.left);
+        else rr = Math.min(rr, r.left - cv.left);
+      }
+      left = Math.max(left, l + half);
+      right = Math.min(right, rr - half);
+      if (right - left < W * 0.3) [left, right] = [W * 0.2, W * 0.8];
+    }
+    game.setStage({ top: strip.bottom - cv.top, floor, left, right });
+  };
+  let stageTimer = 0;
+  const relayout = () => {
+    clearTimeout(stageTimer);
+    stageTimer = window.setTimeout(layoutStage, 220);
+  };
+  requestAnimationFrame(() => requestAnimationFrame(layoutStage));
+  window.addEventListener('resize', relayout);
+  window.addEventListener('orientationchange', relayout);
+  S.cleanup.push(() => {
+    clearTimeout(stageTimer);
+    window.removeEventListener('resize', relayout);
+    window.removeEventListener('orientationchange', relayout);
+  });
   game.onEnd = (r) => {
     if (opts.friend) return friendResult(r);
     if (opts.tutorial) return tutorialAfter(opts.tutorial, r);
@@ -817,7 +866,21 @@ function pickPower(h: Hud, isDuel: boolean): PowerType {
   return order.find((p) => h.powers[p] > 0) ?? order[0];
 }
 
+/** Status bits turn see-through while a kite flies behind them, so you never lose sight of it. */
+function seeThrough(root: HTMLElement, h: Hud) {
+  const cv = root.querySelector('canvas.main')?.getBoundingClientRect();
+  if (!cv || !h.kites?.length) return;
+  const pad = 28;
+  root.querySelectorAll<HTMLElement>('.strip > .pill, .strip > .vsbar, .strip > .goal, .chips > *, #windfx, #banner, #hint').forEach((el) => {
+    const r = el.getBoundingClientRect();
+    if (!r.width) return;
+    const hit = h.kites.some((k) => cv.left + k.x > r.left - pad && cv.left + k.x < r.right + pad && cv.top + k.y > r.top - pad && cv.top + k.y < r.bottom + pad);
+    if (el.classList.contains('thru') !== hit) el.classList.toggle('thru', hit);
+  });
+}
+
 function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
+  seeThrough(root, h);
   const set = (id: string, txt: string) => {
     const el = root.querySelector('#' + id);
     if (el && el.textContent !== txt) el.textContent = txt;
@@ -826,7 +889,7 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
   set('timer', `⏱ ${fmtTime(h.timeLeft)}`);
   const arrow = h.wind.x > 0.05 ? '→' : h.wind.x < -0.05 ? '←' : '·';
   const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  set('wind', `🌬️ ${arrow} ${h.wind.kmh} km/h · 🧭 ${dirs[Math.round(h.heading / 45) % 8]}${h.running ? ' · 🏃' : ''}`);
+  set('wind', `🌬️ ${arrow} ${h.wind.kmh}${h.sky360 ? ` · 🧭 ${dirs[Math.round(h.heading / 45) % 8]}` : ' km/h'}${h.running ? ' 🏃' : ''}${isDuel && h.windEdge ? ' · 💪 upwind' : ''}`);
   const goal = root.querySelector('#goalbar') as HTMLElement | null;
   if (goal) {
     goal.style.width = `${Math.min(100, (h.coins / Math.max(1, h.goal)) * 100)}%`;
@@ -851,22 +914,23 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
   set('phpn', `${Math.round(h.myDamage)}%`);
   set('bhpn', `${Math.round(h.foeDamage)}%`);
   const cond = (id: string, c: keyof typeof CONDITIONS) => {
-    set(id, `${CONDITIONS[c].icon} ${CONDITIONS[c].label}`);
-    root.querySelector('#' + id)?.setAttribute('data-c', c);
+    set(id, CONDITIONS[c].icon);
+    const el = root.querySelector('#' + id);
+    el?.setAttribute('data-c', c);
+    el?.setAttribute('title', CONDITIONS[c].label);
   };
   cond('pcond', h.myCondition);
   cond('bcond', h.foeCondition);
-  set('vsrules', `${STYLES[h.style].icon} ${STYLES[h.style].name} · ${h.rules === 'elimination' ? '✂️ 1 cut' : '🩹 damage'}`);
   root.querySelector('.vsbar')?.classList.toggle('crit', h.myCondition === 'critical');
   // String tension meter.
   const needle = root.querySelector<HTMLElement>('#tensneedle');
   if (needle) needle.style.left = `${Math.round(Math.max(0, Math.min(1, h.tension2)) * 100)}%`;
-  set('tenstxt', h.tensionZone === 'slack' ? 'Slack: low control' : h.tensionZone === 'tight' ? 'Too tight: stiff' : 'Optimal');
+  set('tenstxt', h.tensionZone === 'slack' ? 'Slack' : h.tensionZone === 'tight' ? 'Tight!' : 'OK');
   const tp = root.querySelector('#tenspill');
   if (tp && tp.getAttribute('data-z') !== h.tensionZone) tp.setAttribute('data-z', h.tensionZone);
   // Wind strategy cues: gusts, rough air near buildings, upwind advantage.
   const gustArrow = h.gustSoon < 0 ? '⬅️' : h.gustSoon > 0 ? '➡️' : '';
-  const wfx = h.gustNow ? '💨 GUST! Hold steady' : h.gustSoon ? `${gustArrow} Gust coming` : h.rough > 0.25 ? '🌀 Rough air: climb away from buildings' : isDuel && h.windEdge ? '🌬️ Upwind edge +' : '';
+  const wfx = h.gustNow ? '💨 GUST! Hold steady' : h.gustSoon ? `${gustArrow} Gust coming` : h.rough > 0.25 ? '🌀 Rough air: climb away from buildings' : '';
   set('windfx', wfx);
   root.querySelector('#windfx')?.classList.toggle('hidden', !wfx);
   root.querySelector('#windfx')?.classList.toggle('warn', h.gustNow || !!h.gustSoon || h.rough > 0.25);
@@ -899,6 +963,8 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
         mood === 'win' ? "🪚 You're winning the saw!" : mood === 'lose' ? '⚠️ Losing the saw! Quick-turn, DHEEL or DIVE' : '🪚 Strings crossed: PULL to strike';
     }
     if (banner.textContent !== txt) banner.textContent = txt;
+    // One message at a time: the round-start tip steps aside for combat calls.
+    root.querySelector('#hint')?.classList.toggle('behind', !!txt);
     const cls = `banner ${mood}${txt ? '' : ' hidden'}`;
     if (banner.className !== cls) banner.className = cls;
   }
@@ -2322,7 +2388,8 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
       '🩹 <b>Damage</b>: 0–25% normal · 25–50% slight wobble · 50–75% hard to control · 75–100% critical. At 100% your string is cut. In <b>✂️ Elimination</b> rules (Settings) one clean cut wins.',
       '🎭 <b>Styles</b>: ⚔️ Aggressive hits hard but burns fuel. 🛡️ Defensive survives longer but hits softer. 🎯 Tactical is balanced, with the hardest counter-cuts, but its openings are short.',
       '🏃 <b>Run</b> with the ◀🏃 ▶🏃 buttons (keys Q / E). The string drags your kite after you. Run <b>away</b> from your kite and the string tightens and it climbs; run <b>towards</b> it and the line goes slack and it sinks. Your flyer acts out every move: lunging on an attack, bracing when a strike is coming, ducking on a dodge.',
-      '🏠 Each flyer stands on their own <b>rooftop</b> and can only run within it (flags mark the edges). Your flyer stays put unless you hold a run button.',
+      '🏠 You stand in the bottom-left corner on your own <b>rooftop</b>, your rival bottom-right. You can only run within your rooftop (flags mark the edges), and you stay put unless you hold a run button.',
+      '👀 All the status is in the strip at the top. Anything a kite flies behind turns see-through.',
       '🔄 <b>360° Battle Sky</b> (Settings, off by default): the sky goes all the way round. Turn your phone to look around; red arrows on the screen edge show where the rival is. Off: a fixed battlefield with edges.',
       '🔥 <b>Astra</b> fills as you saw, CUT and grab fuel. When it glows, tap it: 5 seconds of double-strength string.',
       '💨 Keep an eye on <b>Air fuel</b>. Fly through blue wind orbs to refill, or your kite loses lift.',

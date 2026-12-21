@@ -483,3 +483,57 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
   .tb[data-act='runL'] { left: calc(170px + env(safe-area-inset-left)); }
   .tb[data-act='runR'] { left: calc(170px + 56px * var(--bs) + env(safe-area-inset-left)); }
 }
+
+/* ---- status strip: all the status on top, the sky kept clear for the kites ---- */
+.hud .top.strip { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); top: calc(8px + var(--safe-top)); flex-wrap: wrap; align-items: center; gap: 6px; row-gap: 5px; }
+.strip > *, .chips > *, .hud .windfx, .hud .banner, .hud .hint { transition: opacity 0.25s; }
+.strip .t-timer { order: 1; padding: 5px 10px; font-size: 13px; display: inline-flex !important; }
+.strip .vsbar, .strip .goal { order: 2; position: static; transform: none; flex: 1 1 0; min-width: 0; max-width: 420px; width: auto; margin: 0 auto; top: auto; left: auto; right: auto; bottom: auto; }
+.strip .t-score { order: 3; padding: 5px 10px; font-size: 13px; }
+.strip .t-pause { order: 4; flex: none; }
+.strip .brk { order: 5; flex-basis: 100%; height: 0; }
+.strip .chips { order: 6; flex: 1 1 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; pointer-events: none; }
+.chip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: 99px; background: rgba(10, 8, 40, 0.55); border: 1px solid rgba(255, 255, 255, 0.18); font-size: 12px; font-weight: 800; white-space: nowrap; }
+.chip.fuel .meter { width: 54px; height: 8px; }
+.chip.fuel.low { animation: pulse 0.45s infinite alternate; box-shadow: 0 0 0 2px #ff5b5b; }
+.chip.tension em { font-style: normal; font-size: 11px; }
+.chip.tension .tmeter { width: 62px; height: 7px; }
+.chip.tension .tmeter b { top: -3px; height: 13px; }
+.chip.tension[data-z='slack'] em { color: #cbd5e1; }
+.chip.tension[data-z='optimal'] em { color: #4ade80; }
+.chip.tension[data-z='tight'] { box-shadow: 0 0 0 2px #ef4444; }
+.chip.tension[data-z='tight'] em { color: #fca5a5; }
+.strip .vsbar { grid-template-columns: 1fr auto 1fr; gap: 6px; padding: 4px 8px; border-radius: 14px; }
+.strip .vs-side { grid-template-columns: auto 1fr auto auto; gap: 5px; font-size: 12px; }
+.strip .vs-side.r { grid-template-columns: auto auto 1fr auto; }
+.strip .vs-side span { font-size: 14px; min-width: 26px; }
+.strip .vs-side .meter { height: 9px; min-width: 24px; }
+.strip .vs-side b { max-width: 64px; }
+.strip .vs-cond { font-style: normal; font-size: 12px; }
+.strip .goal { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 14px; background: rgba(15, 10, 60, 0.72); border: 1px solid rgba(255, 255, 255, 0.2); font-size: 13px; pointer-events: none; }
+.strip .goal .meter { flex: 1; height: 8px; min-width: 40px; }
+.hud .windfx { position: absolute; left: 50%; transform: translateX(-50%); top: calc(var(--band, 90px) + 6px); padding: 4px 12px; border-radius: 99px; font-size: 12px; font-weight: 800; white-space: nowrap; background: rgba(10, 8, 40, 0.6); border: 1px solid rgba(255, 255, 255, 0.2); pointer-events: none; }
+.hud .windfx.warn { background: rgba(120, 60, 0, 0.8); border-color: #fbbf24; animation: pulse 0.6s infinite alternate; }
+.hud .windfx.hidden { display: none; }
+.hud .banner, .hud.duel .banner { top: calc(var(--band, 90px) + 36px); transform: translateX(-50%); font-size: 15px; padding: 6px 14px; max-width: 88vw; }
+.hud .hint, .hud.duel .hint { top: calc(var(--band, 90px) + 76px); bottom: auto; left: 50%; right: auto; transform: translateX(-50%); width: min(86vw, 340px); font-size: 13px; padding: 8px 12px; }
+.hud .thru { opacity: 0.2 !important; }
+@media (orientation: landscape) and (max-height: 560px) {
+  .strip .brk { display: none; }
+  .strip .chips { order: 2; flex: 0 1 auto; justify-content: flex-start; }
+  .strip .vsbar, .strip .goal { order: 3; max-width: 380px; }
+  .strip .t-score { order: 4; }
+  .strip .t-pause { order: 5; }
+  .hud .hint, .hud.duel .hint { width: min(46vw, 340px); font-size: 12px; padding: 6px 10px; }
+  /* Run buttons stack above the stick, so the flyers get the bottom corners. */
+  .tb.lft { bottom: calc(150px + var(--safe-bot)); }
+  .tb[data-act='runL'] { left: calc(14px + env(safe-area-inset-left)); }
+  .tb[data-act='runR'] { left: calc(14px + 52px * var(--bs) + env(safe-area-inset-left)); }
+}
+.hud .hint.behind { opacity: 0 !important; }
+@media (orientation: portrait) and (max-width: 420px) {
+  .strip .vs-side b { display: none; }
+  .strip .vs-side { grid-template-columns: 1fr auto auto; }
+  .strip .vs-side.r { grid-template-columns: auto auto 1fr; }
+}
+.hud .coach { top: calc(var(--band, 90px) + 6px); }

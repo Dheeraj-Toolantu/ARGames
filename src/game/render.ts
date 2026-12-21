@@ -23,6 +23,10 @@ export interface View {
   cx: number;
   span: number;
   C: number;
+  /** Horizon height as a fraction of the screen from the top (default 0.86). */
+  horizon?: number;
+  /** Compass marks on the ground (only useful in the 360° sky). */
+  compass?: boolean;
 }
 
 const wrapTo = (d: number, C: number) => d - C * Math.round(d / C);
@@ -186,7 +190,7 @@ function cloudSprite(c: Backdrop['clouds'][number], idx: number, r: number, th: 
 
 export function drawSky2D(ctx: CanvasRenderingContext2D, w: number, h: number, theme: Theme, bd: Backdrop, t: number, windX: number, view: View = { cx: 0, span: w / h, C: bd.C }) {
   const th = THEMES[theme];
-  const horizon = h * 0.86;
+  const horizon = h * (view.horizon ?? 0.86);
   const g = ctx.createLinearGradient(0, 0, 0, horizon);
   g.addColorStop(0, th.sky[0]);
   g.addColorStop(0.35, th.sky[1]);
@@ -295,7 +299,7 @@ function shade(hex: string, k: number): string {
 
 export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number, theme: Theme, bd: Backdrop, view: View = { cx: 0, span: w / h, C: bd.C }) {
   const th = THEMES[theme];
-  const base = h * 0.86;
+  const base = h * (view.horizon ?? 0.86);
   const unit = w / view.span;
   const sgn = bd.mirror ? -1 : 1;
 
@@ -526,7 +530,7 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
   ctx.font = `800 ${Math.round(h * 0.016)}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   const names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < (view.compass === false ? 0 : 8); i++) {
     const x = px(view, w, ((bd.mirror ? -1 : 1) * bd.C * i) / 8, 40);
     if (x == null) continue;
     ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.85)';
