@@ -1,5 +1,5 @@
 import './ui/styles.css';
-import { AVATARS, KITES, LEVELS, kiteById, type BotDef, type LevelDef } from './data';
+import { AVATARS, BOTS, KITES, LEVELS, kiteById, type BotDef, type LevelDef } from './data';
 import { isLevelUnlocked, levelOf, loadSave, starsFor, writeSave, type SaveData } from './storage';
 import { Game, type GameResult, type Hud, type PowerType } from './game/engine';
 import { kitePreview } from './game/render';
@@ -57,7 +57,7 @@ const S: Session = {
   nearby: [],
   cleanup: [],
 };
-S.mode = S.save.preferredMode ?? ('mediaDevices' in navigator ? 'ar' : '2d');
+S.mode = S.save.preferredMode ?? '2d';
 setSound(S.save.settings.sound);
 
 const persist = () => writeSave(S.save);
@@ -105,7 +105,8 @@ function show(html: string, opts: { keepCamera?: boolean; raw?: boolean } = {}):
   return app.firstElementChild as HTMLElement;
 }
 
-const header = (title: string) => `<div class="header"><button class="back" data-back aria-label="Back">←</button><h2>${title}</h2></div>`;
+const header = (title: string, help?: HelpTopic) =>
+  `<div class="header"><button class="back" data-back aria-label="Back">←</button><h2>${title}</h2>${help ? `<button class="help-btn" data-help="${help}" aria-label="How it works">?</button>` : ''}</div>`;
 function onBack(fn: () => void = home) {
   $$('[data-back]').forEach((b) => b.addEventListener('click', fn));
 }
@@ -144,11 +145,11 @@ function splash() {
       </div>
       <button class="btn" id="start" data-click>Start Game ▶</button>
       <div class="features">
-        <span class="pill">📷 AR camera</span><span class="pill">🌤️ No-camera 2D</span>
-        <span class="pill">👆 Fingertip control</span><span class="pill">🗺️ OpenStreetMap</span>
+        <span class="pill">📷 Fly in your real sky</span><span class="pill">🌤️ Or play anywhere</span>
+        <span class="pill">✂️ Cut rival kites</span><span class="pill">🤝 Battle friends</span>
       </div>
     </div>`);
-  $('#start').addEventListener('click', () => (S.save.name ? home() : signIn()));
+  $('#start').addEventListener('click', () => (!S.save.name ? signIn() : !S.save.preferredMode ? modeChoice() : afterSignIn()));
 }
 
 function signIn() {
@@ -161,7 +162,7 @@ function signIn() {
       <input class="field" id="name" maxlength="16" placeholder="Your player name" value="${esc(S.save.name)}" autocomplete="nickname" />
       <div class="avatars">${AVATARS.map((a) => `<button data-av="${a}" class="${a === avatar ? 'on' : ''}">${a}</button>`).join('')}</div>
       <button class="btn block" id="go" data-click>Continue as Guest</button>
-      <p class="muted small">Google / Apple / mobile sign-in needs the online backend (planned). Guest play works fully offline.</p>
+      <p class="muted small">Your progress is saved on this phone.</p>
     </div>`);
   $$('[data-av]').forEach((b) =>
     b.addEventListener('click', () => {
@@ -174,8 +175,41 @@ function signIn() {
     S.save.name = name;
     S.save.avatar = avatar;
     persist();
-    home();
+    if (!S.save.preferredMode) modeChoice();
+    else afterSignIn();
   });
+}
+
+/** One-time choice: play anywhere (2D) or in the real sky (AR). Changeable later in the Menu. */
+function modeChoice() {
+  show(`
+    <div class="stack center" style="padding-top:4vh">
+      <h2>How do you want to play?</h2>
+      <p class="muted small">You can change this any time in the Menu.</p>
+      <button class="mode-card" data-pick="2d">
+        <span class="mc-icon">🌤️</span>
+        <span><b>Play anywhere</b><br/><span class="muted small">Kites fly in a cartoon sky. Works indoors, no camera needed.</span></span>
+        <span class="mc-tag">Recommended</span>
+      </button>
+      <button class="mode-card" data-pick="ar">
+        <span class="mc-icon">📷</span>
+        <span><b>Sky camera (AR)</b><br/><span class="muted small">Kites fly in your real sky through the camera. Best outdoors.</span></span>
+      </button>
+    </div>`);
+  $$('[data-pick]').forEach((b) =>
+    b.addEventListener('click', () => {
+      sfx.click();
+      S.mode = b.dataset.pick as 'ar' | '2d';
+      S.save.preferredMode = S.mode;
+      persist();
+      afterSignIn();
+    }),
+  );
+}
+
+function afterSignIn() {
+  if (S.save.tutorial === 'fly' || S.save.tutorial === 'cut') tutorialCard();
+  else home();
 }
 
 // ---------------------------------------------------------------- home
@@ -194,8 +228,8 @@ function campaign() {
     <div class="topbar">
       <button class="back" id="tomap" aria-label="Back to Sky Map">←</button>
       <div class="avatar">${s.avatar}</div>
-      <div class="grow"><b>${esc(s.name)}</b><div class="muted small">Lv.${lv} · ${s.xp} XP</div></div>
-      <span class="pill">🪙 ${s.coins}</span><span class="pill">💎 ${s.gems}</span>
+      <div class="grow"><b>${esc(s.name)}</b><div class="muted small">Rank ${lv} · ${s.xp} XP</div></div>
+      <span class="pill">🪙 ${s.coins}</span>
     </div>
     <div class="center" style="margin:4px 0 14px">
       <div class="title-xl" style="font-size:40px">AR Kite Battle</div>
@@ -212,7 +246,7 @@ function campaign() {
         const extra = L.kind === 'gps' ? ` · ${Math.min(3, s.zonesDone.length)}/3 places` : '';
         return `<button class="level lv${L.id} ${unlocked ? '' : 'locked'}" data-level="${L.id}">
           <div class="num">${unlocked ? L.id : '🔒'}</div>
-          <div class="grow"><div class="small muted">LEVEL ${L.id}</div><h3>${L.title}</h3><div class="small">${L.subtitle}${extra}</div></div>
+          <div class="grow"><div class="small muted">STAGE ${L.id}</div><h3>${L.title}</h3><div class="small">${L.subtitle}${extra}</div></div>
           <div class="stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>
         </button>`;
       }).join('')}
@@ -242,7 +276,7 @@ function campaign() {
     b.addEventListener('click', () => {
       const id = Number(b.dataset.level);
       if (!isLevelUnlocked(S.save, id)) {
-        toast(`Finish Level ${id - 1} to unlock`);
+        toast(`Finish Stage ${id - 1} to unlock`);
         return;
       }
       sfx.click();
@@ -255,7 +289,7 @@ function campaign() {
     board: () => leaderboard(),
     profile: () => profile(),
     settings: () => settingsScreen(),
-    free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Tap or flick up to jump, drag to steer.' } as LevelDef),
+    free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Drag to steer, hold to pull up, tap for a quick tug.' } as LevelDef),
   };
   $$('[data-go]').forEach((b) => b.addEventListener('click', () => (sfx.click(), go[b.dataset.go!]())));
   $('#tomap').addEventListener('click', home);
@@ -463,6 +497,12 @@ interface PlayOpts {
   botKite?: KiteDef;
   /** Friend Battle against a real player. */
   friend?: { seed: number };
+  /** First-run tutorial step. */
+  tutorial?: 'fly' | 'cut';
+  /** Quick Battle vs AI from the map. */
+  quick?: boolean;
+  /** Coach tips shown one after another during play. */
+  tips?: string[];
 }
 
 async function play(L: LevelDef, opts: PlayOpts = {}) {
@@ -471,31 +511,33 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
   const root = show(
     `<div class="game">
       <canvas class="main"></canvas>
-      <div class="hud">
+      <div class="hud${isDuel ? ' duel' : ''}">
         <div class="top">
-          <div class="pill"><span>${S.save.avatar}</span> Lv.${levelOf(S.save.xp)}</div>
+          <div class="pill"><span>${S.save.avatar}</span> Rank ${levelOf(S.save.xp)}</div>
           <div class="pill" id="timer">⏱ 0:00</div>
           <div class="grow"></div>
           <div class="pill">⭐ <span id="score">0</span></div>
         </div>
-        <div style="position:absolute;left:10px;top:calc(56px + var(--safe-top));display:grid;gap:6px;pointer-events:none">
+        <div class="hud-left${isDuel ? ' duel' : ''}" style="position:absolute;left:10px;top:calc(56px + var(--safe-top));display:grid;gap:6px;pointer-events:none">
           <div class="pill" id="wind">🌬️ Wind 0 km/h</div>
           ${S.mode === 'ar' ? '<div class="pill" id="scene">🔍 Scanning…</div>' : ''}
           ${opts.zone ? `<div class="pill">📍 ${esc(opts.zone.name)}</div>` : ''}
-          ${isDuel ? `<div class="pill hp"><span>You</span><div class="meter"><i id="php" style="width:100%"></i></div></div>
-            <div class="pill hp"><span>${esc(opts.bot?.name ?? 'Rival')}</span><div class="meter red"><i id="bhp" style="width:100%"></i></div></div>` : ''}
-          <div class="pill hp"><span>⚡</span><div class="meter gold"><i id="energy" style="width:100%"></i></div></div>
+          <div class="pill hp"><span>✊ Pull</span><div class="meter gold"><i id="energy" style="width:100%"></i></div></div>
         </div>
+        ${isDuel ? `<div class="vsbar">
+            <div class="vs-side"><b>You</b><div class="meter"><i id="php" style="width:100%"></i></div><span id="phpn">100</span></div>
+            <div class="vs-mid">VS</div>
+            <div class="vs-side r"><span id="bhpn">100</span><div class="meter red"><i id="bhp" style="width:100%"></i></div><b>${esc(opts.bot?.name ?? 'Rival')}</b></div>
+          </div>` : ''}
         ${!isDuel ? `<div class="goal"><div class="row between small"><b>🪙 ${L.goalCoins >= 9999 ? 'Free flight' : `Collect ${L.goalCoins} coins`}</b><b id="goaltxt">0 / ${L.goalCoins}</b></div><div class="meter gold" style="margin-top:6px"><i id="goalbar"></i></div></div>` : ''}
         <div class="hint" id="hint">👆 ${esc(L.hint)}</div>
         <div class="controls">
           <button class="round" id="pause" aria-label="Pause">❚❚</button>
-          ${L.powerUps ? (['shield', 'speed', 'magnet'] as PowerType[]).map((p) => `<button class="power" data-p="${p}"><b>${{ shield: '🛡️', speed: '⚡', magnet: '🧲' }[p]}</b>${p[0].toUpperCase() + p.slice(1)} <span>x0</span></button>`).join('') : ''}
-          <div class="grow"></div>
-          <button class="round gold" id="boost" aria-label="Boost">🚀</button>
-          ${isDuel ? '<button class="round red" id="cut">CUT</button>' : '<button class="round blue" id="jump" aria-label="Jump">⬆</button>'}
+          ${L.powerUps ? '<button class="power" id="power" data-p="shield"><b>🛡️</b><em>Shield</em><span>x0</span></button>' : ''}
+          <div class="grow ctl-legend">👉 Drag: steer · ✊ Hold: pull · 👆 Tap: tug</div>
+          ${isDuel ? '<button class="round red idle" id="cut">✂️<br/>CUT</button>' : ''}
         </div>
-        <div class="banner hidden" id="banner">Cut Opponent's String!</div>
+        <div class="banner hidden" id="banner"></div>
         <div class="countdown" id="count">3</div>
       </div>
     </div>`,
@@ -542,13 +584,25 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
   (window as unknown as { __game: Game }).__game = game;
 
   const hintEl = $('#hint', root);
-  const hintTimer = window.setTimeout(() => (hintEl.style.opacity = '0'), 7000);
-  S.cleanup.push(() => clearTimeout(hintTimer));
+  if (opts.tips?.length) {
+    // Coach tips: show each one in turn, then keep the last one up.
+    let i = 0;
+    hintEl.textContent = opts.tips[0];
+    const tipTimer = window.setInterval(() => {
+      if (i < opts.tips!.length - 1) hintEl.textContent = opts.tips![++i];
+    }, 6000);
+    S.cleanup.push(() => clearInterval(tipTimer));
+  } else {
+    const hintTimer = window.setTimeout(() => (hintEl.style.opacity = '0'), 7000);
+    S.cleanup.push(() => clearTimeout(hintTimer));
+  }
 
   game.onToast = (m) => toast(m, 1500);
-  game.onHud = (h: Hud) => updateHud(root, h, L);
+  game.onHud = (h: Hud) => updateHud(root, h, L, isDuel);
   game.onEnd = (r) => {
     if (opts.friend) return friendResult(r);
+    if (opts.tutorial) return tutorialAfter(opts.tutorial, r);
+    if (opts.quick) return r.reason === 'quit' ? home() : results(L, r, opts);
     if (r.reason === 'quit') return opts.arena ? home() : campaign();
     if (opts.arena) return arenaResult(opts.arena, r, opts.bot!);
     if (L.kind === 'tournament') return tournamentAfter(L, r, opts.bot!);
@@ -562,12 +616,9 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
       fn();
     });
   };
-  press('jump', () => game.jump());
   press('cut', () => game.cut());
-  const boost = $('#boost', root);
-  boost.addEventListener('pointerdown', (e) => (e.preventDefault(), game.setBoost(true)));
-  ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => boost.addEventListener(ev, () => game.setBoost(false)));
-  $$('[data-p]', root).forEach((b) => b.addEventListener('pointerdown', (e) => (e.preventDefault(), game.usePower(b.dataset.p as PowerType))));
+  const power = root.querySelector<HTMLElement>('#power');
+  power?.addEventListener('pointerdown', (e) => (e.preventDefault(), game.usePower(power.dataset.p as PowerType)));
   $('#pause', root).addEventListener('click', () => pauseMenu(root, game, L, opts));
   game.start();
 }
@@ -578,7 +629,21 @@ function fmtTime(s: number) {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
-function updateHud(root: HTMLElement, h: Hud, L: LevelDef) {
+const POWER_INFO: Record<PowerType, { icon: string; name: string }> = {
+  shield: { icon: '🛡️', name: 'Shield' },
+  speed: { icon: '⚡', name: 'Speed' },
+  magnet: { icon: '🧲', name: 'Magnet' },
+};
+
+/** One power button: it offers whichever power-up helps most right now. */
+function pickPower(h: Hud, isDuel: boolean): PowerType {
+  const live = (Object.keys(h.active) as PowerType[]).find((p) => h.active[p] > 0);
+  if (live) return live;
+  const order: PowerType[] = isDuel ? (h.crossing ? ['shield', 'speed', 'magnet'] : ['speed', 'shield', 'magnet']) : ['magnet', 'speed', 'shield'];
+  return order.find((p) => h.powers[p] > 0) ?? order[0];
+}
+
+function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
   const set = (id: string, txt: string) => {
     const el = root.querySelector('#' + id);
     if (el && el.textContent !== txt) el.textContent = txt;
@@ -598,17 +663,33 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef) {
   if (php) php.style.width = `${h.playerHp}%`;
   const bhp = root.querySelector('#bhp') as HTMLElement | null;
   if (bhp) bhp.style.width = `${h.botHp}%`;
-  for (const b of $$('[data-p]', root)) {
-    const p = b.dataset.p as PowerType;
-    const span = b.querySelector('span')!;
+  set('phpn', String(Math.ceil(h.playerHp)));
+  set('bhpn', String(Math.ceil(h.botHp)));
+  const pb = root.querySelector<HTMLButtonElement>('#power');
+  if (pb) {
+    const p = pickPower(h, isDuel);
+    if (pb.dataset.p !== p) {
+      pb.dataset.p = p;
+      pb.querySelector('b')!.textContent = POWER_INFO[p].icon;
+      pb.querySelector('em')!.textContent = POWER_INFO[p].name;
+    }
     const txt = h.active[p] > 0 ? `${Math.ceil(h.active[p])}s` : `x${h.powers[p]}`;
+    const span = pb.querySelector('span')!;
     if (span.textContent !== txt) span.textContent = txt;
-    b.classList.toggle('active', h.active[p] > 0);
-    (b as HTMLButtonElement).disabled = h.powers[p] <= 0 && h.active[p] <= 0;
+    pb.classList.toggle('active', h.active[p] > 0);
+    pb.disabled = h.powers[p] <= 0 && h.active[p] <= 0;
   }
   const banner = root.querySelector('#banner') as HTMLElement | null;
-  banner?.classList.toggle('hidden', !h.crossing);
-  root.querySelector('#cut')?.classList.toggle('hot', h.crossing && h.cutReady);
+  if (banner) {
+    banner.classList.toggle('hidden', !h.crossing);
+    const mood = h.sawEdge > 0.12 ? 'win' : h.sawEdge < -0.12 ? 'lose' : '';
+    const txt = mood === 'win' ? "🪚 You're winning the saw!" : mood === 'lose' ? '⚠️ Losing! Hold to pull or CUT' : '✂️ Strings crossed: CUT now!';
+    if (banner.textContent !== txt) banner.textContent = txt;
+    banner.className = `banner ${mood}${h.crossing ? '' : ' hidden'}`;
+  }
+  const cut = root.querySelector('#cut');
+  cut?.classList.toggle('hot', h.crossing && h.cutReady);
+  cut?.classList.toggle('idle', !h.crossing || !h.cutReady);
   const count = root.querySelector('#count') as HTMLElement;
   if (h.countdown > 0) {
     count.textContent = h.countdown > 0.4 ? String(Math.ceil(h.countdown - 0.4)) : 'Fly!';
@@ -628,6 +709,7 @@ function pauseMenu(root: HTMLElement, game: Game, L: LevelDef, opts: PlayOpts) {
       <h2>Paused</h2>
       <p class="muted small">Take a break. Look around and stay safe.</p>
       <button class="btn block" id="resume">▶ Resume</button>
+      <button class="btn ghost block" data-help="${L.kind === 'duel' || L.kind === 'tournament' ? 'battle' : 'fly'}">❓ How to play</button>
       ${opts.friend ? '<p class="small" style="color:var(--gold)">Friend Battle keeps going while this is open!</p>' : `<button class="btn ghost block" id="restart">↻ Restart</button>
       ${S.mode === 'ar' ? '<button class="btn ghost block" id="to2d">🌤️ Switch to 2D</button>' : ''}`}
       <button class="btn ghost block" id="quit">${opts.friend ? '🏳️ Give Up' : '🏠 Quit to Home'}</button>
@@ -715,7 +797,7 @@ function results(L: LevelDef, r: GameResult, opts: PlayOpts) {
       ${a.stars ? `<div style="font-size:34px;color:var(--gold)">${'★'.repeat(a.stars)}${'☆'.repeat(3 - a.stars)}</div>` : ''}
       <div class="card"><div class="muted small">Your Score</div><div style="font-size:42px;font-weight:900">${r.score}</div></div>
       <div class="rewards">
-        <div><b>🪙</b>+${a.coins}</div><div><b>💎</b>+${a.gems}</div><div><b>⭐</b>+${a.xp} XP</div>
+        <div><b>🪙</b>+${a.coins}</div><div><b>⭐</b>+${a.xp} XP</div>
       </div>
       ${a.newBadges.length ? `<div class="card small">🎖️ New badge: ${a.newBadges.map((b) => BADGES.find((x) => x.id === b)?.name).join(', ')}</div>` : ''}
       ${!r.won && L.kind === 'collect' ? `<p class="muted small">Collected ${r.coins} of ${L.goalCoins}. Tip: tap or flick up to jump the kite toward high coins.</p>` : ''}
@@ -729,7 +811,7 @@ function results(L: LevelDef, r: GameResult, opts: PlayOpts) {
     if (L.id === 0) home();
     else campaign();
   });
-  $('#retry').addEventListener('click', () => (opts.zone ? play(L, opts) : startLevel(L)));
+  $('#retry').addEventListener('click', () => (opts.zone || opts.quick ? play(L, opts) : startLevel(L)));
   $('#share').addEventListener('click', () => share(r.score, r.won ? `I scored ${r.score} in ${L.title}!` : `I scored ${r.score} in ${L.title}.`));
 }
 
@@ -795,7 +877,7 @@ function tournamentAfter(L: LevelDef, r: GameResult, bot: BotDef) {
       <div class="victory">Tournament Winner!</div>
       <div class="stack" style="text-align:left">${board.map((p, i) => `<div class="lb-row ${p.me ? 'me' : ''}"><span class="rank">${i + 1}</span><span>${p.avatar}</span><b>${esc(p.name)}</b><span class="pts">${p.pts}</span></div>`).join('')}</div>
       <h3>Rewards</h3>
-      <div class="rewards"><div><b>🪙</b>+${a.coins}</div><div><b>💎</b>+${a.gems + 50}</div><div><b>🎖️</b>Champion</div></div>
+      <div class="rewards"><div><b>🪙</b>+${a.coins}</div><div><b>🎖️</b>Champion</div></div>
       <button class="btn block" id="claim">Claim Rewards</button>
       <button class="btn purple block" id="share">Share Victory</button>
     </div>`);
@@ -958,7 +1040,7 @@ function leaderboard() {
     $$('[data-t]').forEach((b) => b.classList.toggle('on', b.dataset.t === tab));
     if (tab === 'me') {
       $('#list').innerHTML = S.save.history.length
-        ? S.save.history.map((h) => `<div class="lb-row"><span class="rank">${h.won ? '✅' : '✖'}</span><span>${h.level ? 'Level ' + h.level : 'Free'} · ${h.mode.toUpperCase()}</span><span class="muted small">${new Date(h.date).toLocaleDateString()}</span><span class="pts">${h.score}</span></div>`).join('')
+        ? S.save.history.map((h) => `<div class="lb-row"><span class="rank">${h.won ? '✅' : '✖'}</span><span>${h.level ? 'Stage ' + h.level : 'Free'} · ${h.mode.toUpperCase()}</span><span class="muted small">${new Date(h.date).toLocaleDateString()}</span><span class="pts">${h.score}</span></div>`).join('')
         : '<p class="muted center">No games yet. Go fly!</p>';
       return;
     }
@@ -981,7 +1063,7 @@ function profile() {
     <div class="stack center">
       <div class="avatar lg" style="margin:0 auto">${s.avatar}</div>
       <h2>${esc(s.name)}</h2>
-      <div class="row" style="justify-content:center"><span class="pill">⭐ ${s.totalScore.toLocaleString()}</span><span class="pill">Lv.${levelOf(s.xp)}</span></div>
+      <div class="row" style="justify-content:center"><span class="pill">⭐ ${s.totalScore.toLocaleString()}</span><span class="pill">Rank ${levelOf(s.xp)}</span></div>
       <div class="rewards"><div><b>${s.games}</b>Games</div><div><b>${rate}%</b>Win Rate</div><div><b>${s.bestScore}</b>Best</div></div>
       <h3 style="text-align:left">My Achievements</h3>
       <div class="badges">${BADGES.map((b) => `<div class="${s.badges.includes(b.id) ? '' : 'off'}"><span>${b.icon}</span>${b.name}</div>`).join('')}</div>
@@ -1114,6 +1196,8 @@ const WORLD = {
   view: null as SkyMapView | null,
   wild: [] as WildKite[],
   hook: 'hook' as HookType,
+  /** Show the "what next" coach bubble once, after the tutorial catch. */
+  coachAfterCatch: false,
 };
 
 (window as unknown as { __world: typeof WORLD }).__world = WORLD; // inspection hook for automated tests
@@ -1141,11 +1225,13 @@ function skyMap() {
     `<div class="skymap">
       <div class="map" id="skymap"></div>
       <div class="sm-top">
-        <button class="pill" id="me"><span>${s.avatar}</span> Lv.${trainerLevel()}<span class="xpbar"><i style="width:${xpProgress()}%"></i></span></button>
+        <button class="pill" id="me"><span>${s.avatar}</span> Rank ${trainerLevel()}<span class="xpbar"><i style="width:${xpProgress()}%"></i></span></button>
         <div class="grow"></div>
         <span class="pill">🪙 <b id="coins">${s.coins}</b></span>
         <span class="pill">🪝 <b id="hooks">${s.items.hook + s.items.silver + s.items.gold}</b></span>
+        <button class="help-btn" data-help="map" aria-label="How it works">?</button>
       </div>
+      <div class="coach hidden" id="coach"></div>
       <div class="sm-status"><span class="pill small" id="loc">${WORLD.walk === 'gps' ? '📍 Finding you…' : '🕹️ Virtual explore'}</span></div>
       <div class="sm-fast hidden" id="fast">🚗 You're moving too fast. Kites hide while you travel. Never play while driving or riding.</div>
       <div class="sm-nearby" id="nearby"></div>
@@ -1156,6 +1242,7 @@ function skyMap() {
         <button class="sm-menu" id="menu" aria-label="Menu"><span>🪁</span></button>
         <button class="sm-btn" id="dex"><span>📖</span>Kites</button>
       </div>
+      <button class="sm-battle" id="battle"><span>⚔️</span>Battle</button>
     </div>`,
     { raw: true },
   );
@@ -1163,6 +1250,7 @@ function skyMap() {
   $('#dex', root).addEventListener('click', () => (sfx.click(), dexScreen('mine')));
   $('#menu', root).addEventListener('click', () => (sfx.click(), menuSheet()));
   $('#me', root).addEventListener('click', () => (sfx.click(), profile()));
+  $('#battle', root).addEventListener('click', () => (sfx.click(), battleSheet()));
 
   const start: LatLng = WORLD.pos ?? { lat: S.city.lat, lng: S.city.lng };
   if (!WORLD.pos && WORLD.walk === 'virtual') WORLD.pos = { ...start, acc: 0 };
@@ -1327,7 +1415,17 @@ function setupDpad(root: HTMLElement) {
 function currentWild(): WildKite[] {
   if (!WORLD.pos || WORLD.tooFast) return [];
   const done = new Set(S.save.doneWild);
-  return wildKitesNear(WORLD.pos, Date.now(), trainerLevel(), 300).filter((w) => !done.has(w.id));
+  const list = wildKitesNear(WORLD.pos, Date.now(), trainerLevel(), 300).filter((w) => !done.has(w.id));
+  if (S.save.tutorial === 'map') {
+    // First visit: a guaranteed easy kite right next to the player.
+    if (done.has(TUTORIAL_KITE_ID)) {
+      S.save.tutorial = 'done';
+      persist();
+    } else {
+      list.unshift({ id: TUTORIAL_KITE_ID, species: speciesById('patang'), level: 1, lat: WORLD.pos.lat + 0.00011, lng: WORLD.pos.lng + 0.00007, expires: Date.now() + 3600_000 });
+    }
+  }
+  return list;
 }
 
 function currentPlaces(): Place[] {
@@ -1393,6 +1491,7 @@ function refreshWorld() {
   const places = currentPlaces();
   WORLD.view?.setWild(wild);
   WORLD.view?.setPlaces(places, placeState);
+  updateCoach();
   const el = document.getElementById('nearby');
   if (!el) return;
   const near = wild
@@ -1461,7 +1560,7 @@ async function encounter(w: WildKite) {
             <div class="pill" style="display:inline-flex"><b>${esc(sp.name)}</b>&nbsp;Lv.${w.level}</div>
             <div class="small" style="margin-top:4px"><span class="rar" style="background:${RARITY_COLOR[sp.rarity]}">${sp.rarity}</span> ⚡ ${skyPower(sp, w.level)} SP</div>
           </div>
-          <span class="pill small">${S.mode === 'ar' && S.video ? '📷 AR' : '🌤️ 2D'}</span>
+          <button class="help-btn" data-help="catch" aria-label="How to catch">?</button>
         </div>
         <div class="enc-msg hidden" id="msg"></div>
         <div class="enc-hooks" id="hooks">
@@ -1558,6 +1657,10 @@ function nearestPlaceName(): string {
 
 function caughtScreen(w: WildKite, throws: number) {
   const s = S.save;
+  if (w.id === TUTORIAL_KITE_ID) {
+    s.tutorial = 'done';
+    WORLD.coachAfterCatch = true;
+  }
   const sp = w.species;
   const isNew = !s.dexCaught.includes(sp.id);
   const kite: CaughtKite = { uid: Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), species: sp.id, level: w.level, caughtAt: new Date().toISOString(), place: nearestPlaceName() };
@@ -1701,12 +1804,12 @@ function arenaSheet(p: Place) {
       theme: 'battle',
       kind: 'duel',
       goalCoins: 0,
-      duration: 90,
+      duration: 75,
       wind: { base: 0.12, gust: 0.22, turbulence: 0.3 },
       bots: [ch.bot],
       powerUps: true,
       reward: 0,
-      hint: 'Cross strings, then pull fast or hit CUT. Shield blocks cuts.',
+      hint: 'Cross strings, then hold to pull harder and tap CUT. Green ring = you are winning.',
     };
     const go = () => play(L, { bot: ch.bot, botKite: ch.kite, arena: p });
     if (S.mode === 'ar' && !(S.video && S.stream?.active)) permissionScreen(go);
@@ -1752,7 +1855,7 @@ function arenaResult(p: Place, r: GameResult, bot: BotDef) {
 
 function dexScreen(tab: 'mine' | 'dex') {
   const s = S.save;
-  show(`${header('Kites')}
+  show(`${header('Kites', 'kites')}
     <div class="tabs" style="margin-bottom:12px"><button data-t="mine" class="${tab === 'mine' ? 'on' : ''}">My Kites (${s.collection.length})</button><button data-t="dex" class="${tab === 'dex' ? 'on' : ''}">Kite Dex ${s.dexCaught.length}/${SPECIES.length}</button></div>
     <div id="body"></div>`);
   onBack();
@@ -1828,8 +1931,8 @@ function bagScreen() {
     { item: 'silver', qty: 5, price: 150 },
     { item: 'gold', qty: 3, price: 250 },
   ];
-  show(`${header('Bag')}
-    <div class="row" style="margin-bottom:12px"><span class="pill">🪙 ${s.coins}</span><span class="pill">💎 ${s.gems}</span><span class="pill">🚶 ${(s.walkedM / 1000).toFixed(2)} km</span></div>
+  show(`${header('Bag', 'bag')}
+    <div class="row" style="margin-bottom:12px"><span class="pill">🪙 ${s.coins}</span><span class="pill">🚶 ${(s.walkedM / 1000).toFixed(2)} km</span></div>
     <div class="stack">
       ${(Object.keys(HOOKS) as HookType[]).map((h) => `<div class="card row"><span style="font-size:30px">${HOOKS[h].icon}</span><div class="grow"><b>${HOOKS[h].name}</b><div class="muted small">${HOOKS[h].mult}× catch power</div></div><b style="font-size:22px">x${s.items[h]}</b></div>`).join('')}
     </div>
@@ -1861,7 +1964,7 @@ function menuSheet() {
     </div>
     <div class="menu-grid">
       <button data-m="friends" class="hot"><span>🤝</span>Friend Battle</button>
-      <button data-m="campaign"><span>🎯</span>Training Levels</button>
+      <button data-m="campaign"><span>🎯</span>Training</button>
       <button data-m="dex"><span>📖</span>Kite Dex</button>
       <button data-m="shop"><span>🪁</span>Kite Shop</button>
       <button data-m="board"><span>🏆</span>Ranks</button>
@@ -1895,11 +1998,212 @@ function menuSheet() {
       WORLD.tooFast = false;
       skyMap();
     },
-    free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Tap or flick up to jump, drag to steer.' }),
+    free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Drag to steer, hold to pull up, tap for a quick tug.' }),
   };
   ov.querySelectorAll<HTMLElement>('[data-m]').forEach((b) => b.addEventListener('click', () => (sfx.click(), acts[b.dataset.m!]())));
 }
 
+
+
+// ---------------------------------------------------------------- help, coach & tutorial
+
+type HelpTopic = 'map' | 'catch' | 'battle' | 'fly' | 'friend' | 'kites' | 'bag';
+const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> = {
+  map: {
+    icon: '🗺️',
+    title: 'The Sky Map',
+    lines: [
+      '🪁 Wild kites fly around you. Walk close (or use the arrows) and tap one to catch it.',
+      '🎐 <b>Kite Stops</b>: spin for free hooks and coins every 5 minutes.',
+      '🏟️ <b>Sky Arenas</b>: beat the champion kite for big rewards.',
+      '⚔️ <b>Battle</b>: fight a friend live, or practise against the computer.',
+      '⭐ Your <b>Rank</b> goes up as you catch kites and win battles.',
+    ],
+  },
+  catch: {
+    icon: '🪝',
+    title: 'Catching kites',
+    lines: [
+      '👆 Flick your finger up to throw a hook at the kite.',
+      '🎯 Throw when the shrinking ring is small for a better chance.',
+      '🌀 Circle your finger on the hook before throwing for a curve bonus.',
+      '⚪ Silver and 🟡 Golden hooks catch more easily. Get hooks at Kite Stops.',
+    ],
+  },
+  battle: {
+    icon: '✂️',
+    title: 'Kite battle',
+    lines: [
+      '👉 <b>Drag</b> to steer. ✊ <b>Hold</b> your finger down to pull (climb faster and saw harder). 👆 <b>Tap</b> for a quick tug.',
+      '✖️ Steer so your string <b>crosses</b> the other kite\'s string.',
+      '🟢 Green ring: you are winning the saw. 🔴 Red: you are losing, so pull harder or move away.',
+      '✂️ Tap <b>CUT</b> while the strings cross for a big hit. The power button gives a 🛡️ shield or ⚡ speed.',
+      '🏆 Cut their string, or have more HP when the time runs out.',
+    ],
+  },
+  fly: {
+    icon: '🪁',
+    title: 'Flying your kite',
+    lines: [
+      '👉 <b>Drag</b> your finger to steer the kite.',
+      '✊ <b>Hold</b> your finger down to pull the kite up. This uses the yellow Pull bar, which refills when you let go.',
+      '👆 <b>Tap</b> for a quick tug upwards.',
+      '🪙 Fly through coins to collect them before the time runs out.',
+    ],
+  },
+  friend: {
+    icon: '🤝',
+    title: 'Friend Battle',
+    lines: [
+      '➕ One player taps <b>Create Room</b> and shares the 5-letter code.',
+      '🔑 The other taps <b>Join</b> and types the code. Both phones need internet.',
+      '✋ The friend taps <b>Ready</b>, then the room creator taps <b>Start</b>.',
+      '⚔️ Same rules as every battle: cross strings, pull, CUT. 90 seconds per round.',
+    ],
+  },
+  kites: {
+    icon: '📖',
+    title: 'Your kites',
+    lines: [
+      '🪁 Every kite you catch is kept here. "Kite Dex" shows which kinds you have found.',
+      '⬆️ <b>Kite Lv</b> makes a kite stronger (⚡ Sky Power). Power it up with coins.',
+      '⚔️ marks the kite you battle with. Tap a kite to choose it.',
+    ],
+  },
+  bag: {
+    icon: '🎒',
+    title: 'Your bag',
+    lines: ['🪝 Hooks are used to catch kites. Better hooks catch more easily.', '🪙 Buy hooks with coins, or get them free at 🎐 Kite Stops.'],
+  },
+};
+
+function helpSheet(topic: HelpTopic) {
+  const h = HELP[topic];
+  sheet(`
+    <div style="font-size:46px">${h.icon}</div>
+    <h2>${h.title}</h2>
+    <div class="help-lines">${h.lines.map((l) => `<p>${l}</p>`).join('')}</div>
+    <button class="btn block" data-close>Got it</button>`);
+}
+
+// One listener for every "?" button in the app.
+app.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-help]');
+  if (!b) return;
+  e.stopPropagation();
+  sfx.click();
+  helpSheet(b.dataset.help as HelpTopic);
+});
+
+const TUTORIAL_KITE_ID = 'tutorial-first-kite';
+const PRACTICE_BOT: BotDef = { name: 'Coach Kiran', avatar: '🧑‍🏫', kite: 'rainbow', skill: 0.12 };
+const TUT_FLY: LevelDef = { ...LEVELS[0], id: 0, title: 'First Flight', goalCoins: 5, duration: 60, powerUps: false, reward: 0, hint: '' };
+const TUT_CUT: LevelDef = { ...LEVELS[2], id: 0, title: 'Practice Duel', duration: 60, bots: [PRACTICE_BOT], reward: 0, hint: '' };
+
+/** Coach bubble on the Sky Map during and right after the tutorial. */
+function updateCoach() {
+  const el = document.getElementById('coach');
+  if (!el) return;
+  let html = '';
+  if (S.save.tutorial === 'map') html = '🪁 A wild kite is right next to you! <b>Tap it</b> to catch it.';
+  else if (WORLD.coachAfterCatch) html = 'Great catch! 🎐 Spin <b>Kite Stops</b> for free hooks, or tap <b>⚔️ Battle</b> to fight. Tap <b>?</b> any time for help.';
+  el.classList.toggle('hidden', !html);
+  if (html && el.dataset.html !== html) {
+    el.dataset.html = html;
+    el.innerHTML = `<span>${html}</span>${S.save.tutorial === 'map' ? '' : '<button aria-label="Close">✕</button>'}`;
+    el.querySelector('button')?.addEventListener('click', () => {
+      WORLD.coachAfterCatch = false;
+      updateCoach();
+    });
+  }
+}
+
+/** The guided first run: fly → cut → catch, about 90 seconds in all. */
+function tutorialCard(note = '') {
+  const step = S.save.tutorial;
+  if (step !== 'fly' && step !== 'cut') return home();
+  const fly = step === 'fly';
+  const bullets = fly
+    ? ['👉 <b>Drag</b> your finger to steer', '✊ <b>Hold</b> your finger down to pull the kite up', '👆 <b>Tap</b> for a quick tug', '🪙 Grab <b>5 coins</b>']
+    : ['✖️ Steer so your string <b>crosses</b> the coach\'s string', '✊ <b>Hold</b> to pull harder: a <b>green</b> ring means you\'re winning', '✂️ Tap <b>CUT</b> while the strings cross', '🛡️ The power button gives you a shield'];
+  show(`
+    <div class="stack center" style="padding-top:3vh">
+      <div class="tut-steps">${[1, 2, 3].map((i) => `<i class="${i <= (fly ? 1 : 2) ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="muted small">Step ${fly ? 1 : 2} of 3</div>
+      ${note ? `<div class="card small">${note}</div>` : ''}
+      <div class="big-icon">${fly ? '🪁' : '✂️'}</div>
+      <h2>${fly ? 'Fly your kite' : 'Cut a kite'}</h2>
+      <div class="card stack tut-list">${bullets.map((b) => `<div>${b}</div>`).join('')}</div>
+      <button class="btn block" id="go" data-click>${fly ? "Let's fly ▶" : 'Start practice duel ▶'}</button>
+      <button class="link" id="skip">Skip tutorial</button>
+    </div>`);
+  $('#skip').addEventListener('click', () => {
+    S.save.tutorial = 'done';
+    persist();
+    home();
+  });
+  $('#go').addEventListener('click', () =>
+    withCamera(() =>
+      fly
+        ? void play(TUT_FLY, { tutorial: 'fly', tips: ['👉 Drag your finger to steer', '✊ Hold your finger down to pull up', '👆 Tap for a quick tug', '🪙 Fly through 5 coins!'] })
+        : void play(TUT_CUT, { tutorial: 'cut', bot: PRACTICE_BOT, tips: ['✖️ Steer so the strings cross', '✊ Hold to pull: green ring = winning', '✂️ Tap CUT while strings cross!'] }),
+    ),
+  );
+}
+
+function tutorialAfter(step: 'fly' | 'cut', r: GameResult) {
+  if (step === 'fly') {
+    S.save.tutorial = 'cut';
+    persist();
+    return tutorialCard(r.won ? `🎉 ${r.coins} coins! You can fly.` : `You got ${r.coins} coins. Nice try, you'll get better fast!`);
+  }
+  S.save.tutorial = 'map';
+  S.save.coins += 100;
+  persist();
+  show(`
+    <div class="stack center" style="padding-top:3vh">
+      <div class="tut-steps"><i class="on"></i><i class="on"></i><i class="on"></i></div>
+      <div class="muted small">Step 3 of 3</div>
+      <div class="card small">${r.won ? '✂️ You cut the coach\'s kite!' : 'Good effort! Battles get easier with practice.'} +100 🪙</div>
+      <div class="big-icon">🗺️</div>
+      <h2>Explore the Sky Map</h2>
+      <div class="card stack tut-list">
+        <div>🪁 <b>Wild kites</b> appear around you. Tap one to catch it.</div>
+        <div>🎐 <b>Kite Stops</b> give free hooks.</div>
+        <div>⚔️ <b>Battle</b> friends live, or practise against the computer.</div>
+        <div>❓ Tap <b>?</b> on any screen for help.</div>
+      </div>
+      <button class="btn block" id="go" data-click>Open the map ▶</button>
+    </div>`);
+  $('#go').addEventListener('click', home);
+}
+
+/** ⚔️ Battle button on the map: all the ways to fight in one place. */
+function battleSheet() {
+  const arenas = currentPlaces()
+    .filter((p) => p.kind === 'arena')
+    .map((p) => ({ p, d: distTo(p) }))
+    .sort((a, b) => a.d - b.d);
+  const near = arenas[0];
+  const ov = sheet(`
+    <h2>⚔️ Battle</h2>
+    <button class="battle-opt" data-b="friend"><span>🤝</span><span><b>Friend Battle</b><br/><small>Live 1 vs 1 with a friend's phone</small></span></button>
+    <button class="battle-opt" data-b="ai"><span>🤖</span><span><b>Quick Battle</b><br/><small>Practise against the computer</small></span></button>
+    <button class="battle-opt" data-b="arena" ${near ? '' : 'disabled'}><span>🏟️</span><span><b>Nearest Arena</b><br/><small>${near ? `${esc(near.p.name)} · ${formatDistance(near.d)}` : 'No arena nearby yet'}</small></span></button>
+    <button class="btn ghost block" data-help="battle">❓ How battles work</button>
+    <button class="btn ghost block" data-close>Close</button>`);
+  const pick = (id: string, fn: () => void) => ov.querySelector(`[data-b="${id}"]`)!.addEventListener('click', () => (sfx.click(), fn()));
+  pick('friend', () => friendBattle());
+  pick('ai', () => {
+    const rank = trainerLevel();
+    const pool = [BOTS.rider, BOTS.sky, BOTS.pro, BOTS.king].filter(Boolean);
+    const base = pool[Math.floor(Math.random() * pool.length)];
+    const bot: BotDef = { ...base, skill: Math.min(0.8, 0.25 + rank * 0.04) };
+    const L: LevelDef = { ...LEVELS[2], id: 0, title: 'Quick Battle', subtitle: 'vs AI', duration: 75, bots: [bot], reward: 0 };
+    withCamera(() => void play(L, { bot, quick: true }));
+  });
+  pick('arena', () => near && (ov.remove(), arenaSheet(near.p)));
+}
 
 // ---------------------------------------------------------------- Friend Battle (real-time multiplayer)
 
@@ -1918,7 +2222,7 @@ interface FriendState {
   onChange: () => void;
 }
 let FB: FriendState | null = null;
-const FRIEND_LEVEL: LevelDef = { ...LEVELS[2], id: 3, title: 'Friend Battle', subtitle: 'Live 1 vs 1', duration: 120, bots: [], hint: 'Cross strings with your friend, then pull fast or hit CUT. Shield blocks cuts.' };
+const FRIEND_LEVEL: LevelDef = { ...LEVELS[2], id: 3, title: 'Friend Battle', subtitle: 'Live 1 vs 1', duration: 90, bots: [], hint: 'Cross strings with your friend, then hold to pull harder and tap CUT. Green ring = you are winning.' };
 
 const kitePower = (k: Pick<KiteDef, 'agility' | 'lift' | 'stability' | 'stringControl'>) => Math.round((k.agility + k.lift + k.stability + k.stringControl) * 250);
 
@@ -2021,7 +2325,7 @@ function withCamera(then: () => void) {
 function friendBattle(joinCode = ''): void {
   if (FB) return friendLobby();
   show(`
-    ${header('Friend Battle')}
+    ${header('Friend Battle', 'friend')}
     <div class="stack center" style="padding-top:2vh">
       <div class="big-icon">🤝</div>
       <h2>Battle a friend, live</h2>
@@ -2088,7 +2392,7 @@ function friendLobby(): void {
   const room = fb.room;
   const host = room.role === 'host';
   show(`
-    ${header('Friend Battle')}
+    ${header('Friend Battle', 'friend')}
     <div class="stack center">
       <div class="muted small">Room code</div>
       <div class="room-code" id="roomcode">${room.code}</div>
@@ -2111,7 +2415,7 @@ function friendLobby(): void {
     $('#players').innerHTML = playerCard(me, host ? 'You · host' : 'You', meReady) + '<div class="fb-vsl">VS</div>' + playerCard(fb.friend, host ? 'Friend' : 'Host', fb.friend ? friendReady : false);
     const st = room.status;
     $('#netstatus').textContent = st === 'closed' ? '🔴 Room closed' : st === 'connected' ? `🟢 Connected${room.rtt ? ` · ${Math.round(room.rtt)} ms` : ''}` : '🟡 Waiting for a friend to join…';
-    $('#tally').textContent = fb.round ? `Rounds: ${fb.round} · You ${fb.wins} – ${fb.losses} ${fb.friend?.name ?? 'Friend'}` : 'Each battle lasts 2 minutes. Cut their string to win early!';
+    $('#tally').textContent = fb.round ? `Rounds: ${fb.round} · You ${fb.wins} – ${fb.losses} ${fb.friend?.name ?? 'Friend'}` : 'Each battle lasts 90 seconds. Cut their string to win early!';
     $('#mode').textContent = S.mode === 'ar' ? '📷 AR mode' : '🌤️ 2D mode';
     const go = $('#go') as HTMLButtonElement;
     if (st === 'closed') {

@@ -55,6 +55,8 @@ export interface SaveData {
   walkedM: number;
   /** Walking-reward milestone reached (km). */
   walkRewardKm: number;
+  /** First-run guided tutorial: 'fly' → 'cut' → 'map' → 'done'. */
+  tutorial: 'fly' | 'cut' | 'map' | 'done';
 }
 
 /** Light-weight copy of world/species CaughtKite to avoid an import cycle. */
@@ -106,6 +108,7 @@ export const defaultSave = (): SaveData => ({
   arenaWins: 0,
   walkedM: 0,
   walkRewardKm: 0,
+  tutorial: 'fly',
 });
 
 export function loadSave(storage: Pick<Storage, 'getItem'> = localStorage): SaveData {
@@ -114,6 +117,8 @@ export function loadSave(storage: Pick<Storage, 'getItem'> = localStorage): Save
     if (!raw) return defaultSave();
     const parsed = JSON.parse(raw);
     const d = defaultSave();
+    // Players from before the tutorial existed have already learned the game.
+    if (!parsed.tutorial && (parsed.xp > 0 || parsed.collection?.length)) parsed.tutorial = 'done';
     return { ...d, ...parsed, settings: { ...d.settings, ...(parsed.settings ?? {}) }, items: { ...d.items, ...(parsed.items ?? {}) } };
   } catch {
     return defaultSave();

@@ -16,10 +16,23 @@ On a phone, the camera only works over **HTTPS**. The easiest way to get HTTPS i
 | Control | Touch | Fingertip tracking (camera) | Keyboard |
 |---|---|---|---|
 | Steer | Drag anywhere: the kite follows your finger | Point your index finger | Arrows / WASD |
-| Jump (tug the string) | Tap, or flick or swipe up | Flick the fingertip up | Space |
-| Boost | Hold 🚀 | n/a | Shift |
-| Cut (duels) | CUT button | Pinch thumb + index finger | C |
-| Power-ups | Shield / Speed / Magnet buttons | n/a | 1 / 2 / 3 |
+| Pull (climb faster, saw harder) | Hold your finger down. Uses the yellow Pull bar, which refills when you let go | n/a | Shift |
+| Tug (quick hop up) | Tap, or flick up | Flick the fingertip up | Space |
+| Cut (battles) | ✂️ CUT button (lights up when the strings cross) | Pinch thumb + index finger | C |
+| Power-up | One power button that offers the most useful power right now (🛡️ / ⚡ / 🧲) | n/a | 1 / 2 / 3 |
+
+### First run
+
+New players get a short guided start (about 90 seconds, skippable):
+
+1. Choose how to play: **Play anywhere** (2D, recommended) or **Sky camera** (AR). This can be changed later in the Menu.
+2. **Fly your kite:** steer, pull and tug to grab 5 coins.
+3. **Cut a kite:** a practice duel against an easy coach.
+4. **Explore the Sky Map:** an easy kite waits right next to you, and a coach bubble says what to do next.
+
+Every main screen has a **?** button with a short explanation, and the map has a **⚔️ Battle** button for Friend Battle, Quick Battle (vs the computer, matched to your Rank) and the nearest arena.
+
+In battles, the **VS bar** at the top shows both HP numbers. Where the strings cross, a ring shows who is winning the saw: **green** = you, **red** = them, with a small balance meter underneath.
 
 ## Modes
 
@@ -42,26 +55,26 @@ The main screen is a live map of your real surroundings (MapLibre + OpenStreetMa
 
 ## 🤝 Friend Battle (real-time multiplayer)
 
-Battle a friend live, phone to phone: **Menu → Friend Battle**.
+Battle a friend live, phone to phone: **⚔️ Battle → Friend Battle** on the map (also in the Menu).
 
 1. One player taps **Create Room** and gets a 5-letter code. **Invite Friend** shares it (with a join link on the web version).
 2. The other player taps **Join** and types the code. You can be in the same park or in different cities; both phones just need internet.
 3. The guest taps **I'm Ready** and the host taps **Start Battle**. Each player sees their own kite on the left and their friend's on the right, with the same wind.
-4. Cross strings and saw or CUT. The first string to snap loses; after 2 minutes the higher HP wins. **Battle Again** keeps the room and the score.
+4. Cross strings and saw or CUT. The first string to snap loses; after 90 seconds the higher HP wins. **Battle Again** keeps the room and the score.
 
 How it works: the phones talk directly over WebRTC (via [PeerJS](https://peerjs.com/)). PeerJS's free public server only introduces the two phones; if a network blocks direct links, PeerJS's free TURN relay passes the data through. Each phone simulates its own kite and sends its position 20 times a second. The **host's phone is the referee**: it runs the duel rules (`game/duel.ts`) and sends both HP bars to the guest, so the two screens always agree on who won. If a friend closes the app or loses connection, the other player wins by forfeit.
 
 To use your own signalling server instead of the public one, run `npm run peer-server` (port 9000) somewhere reachable, and build with `VITE_PEER_HOST`, `VITE_PEER_PORT`, `VITE_PEER_PATH` and `VITE_PEER_SECURE`.
 
-## Training levels
+## Training stages
 
-These are available from the Menu:
+These are under **Menu → Training**:
 
-1. **Sky Training:** learn to jump and steer, collect 10 coins.
+1. **Sky Training:** learn to steer, pull and tug; collect 10 coins.
 2. **Wind Challenge:** gusty, simulated wind; collect 20 coins in 90 s. Power-ups appear.
-3. **Kite Battle:** a string duel against a bot. When the strings cross, the faster pull "saws" the other string; CUT gives a burst, and Shield blocks it.
+3. **Kite Battle:** a 75-second string duel against an AI rival. When the strings cross, the faster pull "saws" the other string; CUT gives a burst, and Shield blocks it.
 4. **GPS City Challenge:** fly at 3 parks near you or in a chosen city.
-5. **Multiplayer Tournament:** 3 duels in a row against stronger rivals.
+5. **Champion Cup:** 3 duels in a row against stronger AI rivals.
 
 ## Free / open tech used
 

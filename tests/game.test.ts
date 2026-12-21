@@ -184,6 +184,15 @@ describe('save data', () => {
     expect(back.settings.lowPower).toBe(false);
   });
 
+  it('gives new players the tutorial but not players who already played', () => {
+    const at = (save: object) => loadSave({ getItem: () => JSON.stringify(save) }).tutorial;
+    expect(loadSave({ getItem: () => null }).tutorial).toBe('fly');
+    expect(at({ name: 'New' })).toBe('fly');
+    expect(at({ name: 'Old', xp: 500 })).toBe('done');
+    expect(at({ name: 'Old', collection: [{}] })).toBe('done');
+    expect(at({ name: 'Mid', xp: 50, tutorial: 'cut' })).toBe('cut');
+  });
+
   it('unlocks levels in order and scores stars', () => {
     const s = defaultSave();
     expect(isLevelUnlocked(s, 1)).toBe(true);

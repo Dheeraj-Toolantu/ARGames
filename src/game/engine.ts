@@ -8,7 +8,7 @@ import { sfx, buzz } from '../audio';
 import { makeRng, clamp } from './rng';
 import { Wind, type WindSample } from './wind';
 import { emptyControl, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, type Control, type KiteBody } from './physics';
-import { duelTick, newFighter, segmentIntersection, type Fighter, type Pt } from './duel';
+import { duelTick, newFighter, sawRate, segmentIntersection, type Fighter, type Pt } from './duel';
 import type { NetMsg } from '../net/protocol';
 import { drawGround2D, drawItem, drawKite, drawSky2D, drawString, makeBackdrop, type Backdrop, type ItemType } from './render';
 
@@ -77,6 +77,8 @@ export interface Hud {
   paused: boolean;
   handSeen: boolean;
   cutReady: boolean;
+  /** While strings cross: -1 (friend/rival out-pulls you) … +1 (you win the saw). */
+  sawEdge: number;
 }
 
 interface Item {
@@ -144,6 +146,7 @@ export class Game {
   private botBrain = { side: 1, flipIn: 2, aim: { x: 0, y: 0 }, shieldUsed: false, cutDelay: 0 };
   private free: FreeKite[] = [];
   private crossPt: Pt | null = null;
+  private sawEdge = 0;
   // Friend Battle state.
   private remote: { dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; at: number } | null = null;
   private remoteCut = false;
@@ -458,7 +461,9 @@ export class Game {
     c.target = null;
     c.steerX = (this.keys.has('arrowright') || this.keys.has('d') ? 1 : 0) - (this.keys.has('arrowleft') || this.keys.has('a') ? 1 : 0);
     c.steerY = (this.keys.has('arrowup') || this.keys.has('w') ? 0.6 : 0) - (this.keys.has('arrowdown') || this.keys.has('s') ? 1 : 0);
-    c.boost = this.boostHeld || this.keys.has('shift');
+    // Hold a finger down to pull the string (boost); let go to glide.
+    const holding = !!this.pointer && performance.now() - this.pointer.downT > 260;
+    c.boost = this.boostHeld || this.keys.has('shift') || holding;
     if (this.pointer) c.target = this.clientToWorld(this.pointer.x, this.pointer.y);
     const hand = this.cfg.hand;
     if (hand) {
@@ -653,6 +658,13 @@ export class Game {
     this.crossPt = alive ? segmentIntersection(pa, this.player, ba, this.bot) : null;
     const crossing = this.crossPt != null;
     this.pf.speedMod = this.active.speed > 0 ? 1.4 : 1;
+    if (crossing) {
+      // Who is sawing harder right now? Drives the saw marker colour and the HUD tip.
+      const mine = sawRate(speedOf(this.player), this.pf, this.bf);
+      const theirs = sawRate(this.remote?.sp ?? speedOf(this.bot), this.bf, this.pf);
+      const edge = mine + theirs > 0 ? (mine - theirs) / (mine + theirs) : 0;
+      this.sawEdge += (edge - this.sawEdge) * Math.min(1, dt * 6);
+    } else this.sawEdge = 0;
     if (this.cfg.net) return this.updateNetDuel(dt, wantCut, crossing);
     // Lower-skill bots saw more gently so new players can learn.
     this.bf.speedMod = 0.55 + 0.45 * this.cfg.bot!.skill;
@@ -1075,11 +1087,32 @@ export class Game {
     if (this.crossPt) {
       const x = this.sx(this.crossPt.x);
       const y = this.sy(this.crossPt.y);
-      ctx.strokeStyle = 'rgba(255,240,120,0.9)';
-      ctx.lineWidth = 3;
+      // Green = you're winning the saw, red = you're losing it.
+      const e = this.sawEdge;
+      const col = e > 0.12 ? '80,230,120' : e < -0.12 ? '255,80,80' : '255,240,120';
+      const r = H * (0.026 + Math.sin(this.t * 20) * 0.004);
+      const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 2.6);
+      glow.addColorStop(0, `rgba(${col},0.55)`);
+      glow.addColorStop(1, `rgba(${col},0)`);
+      ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(x, y, H * (0.02 + Math.sin(this.t * 20) * 0.004), 0, Math.PI * 2);
+      ctx.arc(x, y, r * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(${col},0.95)`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.stroke();
+      // Saw meter under the crossing: how far the balance tips your way.
+      const w = H * 0.09;
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(x - w / 2, y + r * 1.8, w, H * 0.01);
+      ctx.fillStyle = `rgb(${col})`;
+      const mid = x;
+      const len = (w / 2) * Math.max(-1, Math.min(1, e));
+      ctx.fillRect(Math.min(mid, mid + len), y + r * 1.8, Math.abs(len), H * 0.01);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(mid - 1, y + r * 1.8 - 2, 2, H * 0.01 + 4);
     }
 
     // Particles
@@ -1170,6 +1203,7 @@ export class Game {
       paused: this.paused,
       handSeen: !!this.cfg.hand?.state.tip,
       cutReady: this.pf.cutCooldown <= 0,
+      sawEdge: this.sawEdge,
     });
   }
 
