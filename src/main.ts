@@ -18,7 +18,8 @@ import type { SkyMapView } from './world/skymapview';
 import { Room, isValidCode, normaliseCode, CODE_LENGTH } from './net/room';
 import { PROTOCOL_VERSION, type NetKite, type NetMsg, type NetPlayer } from './net/protocol';
 import type { NetLink } from './game/engine';
-import { Nearby, newSessionId, relayTransport, supabaseTransport, type NearbyMsg, type NearbyPlayer } from './net/nearby';
+import { Nearby, fuzz, newSessionId, relayTransport, type NearbyMsg, type NearbyPlayer } from './net/nearby';
+import { FIREBASE_CONFIG } from './net/firebase-config';
 
 // ---------------------------------------------------------------- state
 
@@ -1092,7 +1093,7 @@ function settingsScreen() {
     </div>
     <div class="card stack small" style="margin-top:12px">
       <b>Privacy</b>
-      <span class="muted">Camera frames are processed on this device and never uploaded or stored. Location is used only on the map. It is never shared, unless you turn on "Show Me to Nearby Players": then only your rough area (about 200 m) is shared, while the app is open. Progress is stored in this browser.</span>
+      <span class="muted">Camera frames are processed on this device and never uploaded or stored. Location is used only on the map. It is never shared, unless you turn on "Show Me to Nearby Players": then only your rough area (about 200 m) is shared, while the app is open, through an anonymous Firebase sign-in (no email or account). Progress is stored in this browser.</span>
       <button class="btn ghost sm" id="reset">Delete my local data</button>
     </div>
     <div class="card small muted" style="margin-top:12px">
@@ -2213,7 +2214,7 @@ function battleSheet() {
 }
 
 
-// ---------------------------------------------------------------- Nearby players (opt-in, Supabase Realtime)
+// ---------------------------------------------------------------- Nearby players (opt-in, Firebase)
 
 const NB = {
   nearby: null as Nearby | null,
@@ -2227,15 +2228,16 @@ const NB = {
   incomingOpen: false,
 };
 
-function nearbyBackend(): { kind: 'supabase'; url: string; key: string } | { kind: 'relay'; url: string } | null {
-  const env = import.meta.env;
+type NearbyBackend = { kind: 'firebase'; emulator?: { firestore: { host: string; port: number }; auth: string } } | { kind: 'relay'; url: string };
+function nearbyBackend(): NearbyBackend | null {
   if (import.meta.env.DEV) {
+    // Automated tests: a local relay or the Firebase emulators.
     const relay = localStorage.getItem('gy.nearbyRelay');
     if (relay) return { kind: 'relay', url: relay };
+    const emu = localStorage.getItem('gy.nearbyEmulator');
+    if (emu) return { kind: 'firebase', emulator: JSON.parse(emu) };
   }
-  const url = env.VITE_SUPABASE_URL as string | undefined;
-  const key = (env.VITE_SUPABASE_ANON_KEY ?? env.VITE_SUPABASE_PUBLISHABLE_KEY) as string | undefined;
-  return url && key ? { kind: 'supabase', url, key } : null;
+  return FIREBASE_CONFIG.apiKey ? { kind: 'firebase' } : null;
 }
 const nearbyAvailable = () => !!nearbyBackend();
 
@@ -2263,10 +2265,10 @@ async function startNearby() {
   if (!be) return;
   NB.starting = true;
   try {
-    const id = newSessionId();
-    const transport = be.kind === 'relay' ? relayTransport(be.url, id) : await supabaseTransport(be.url, be.key, id);
+    const transport =
+      be.kind === 'relay' ? relayTransport(be.url, newSessionId()) : await import('./net/nearby-firebase').then((m) => m.firebaseTransport(FIREBASE_CONFIG, be.emulator));
     if (!S.save.settings.showNearby) return transport.close();
-    const nb = new Nearby(id, transport, () => {
+    const nb = new Nearby(transport, () => {
       const k = kiteDefFor(S.save.selectedKite);
       return { name: S.save.name || 'Player', avatar: S.save.avatar, rank: trainerLevel(), kite: k.name };
     });
@@ -2395,7 +2397,9 @@ function myNearbyProfile(nb: Nearby) {
   const pos = WORLD.pos;
   if (!pos) return null;
   const k = kiteDefFor(S.save.selectedKite);
-  return { id: nb.id, name: S.save.name || 'Player', avatar: S.save.avatar, rank: trainerLevel(), kite: k.name, lat: pos.lat, lng: pos.lng, at: Date.now() };
+  // Never the exact position: the same ~220 m snapped spot as our presence.
+  const f = fuzz(pos.lat, pos.lng);
+  return { id: nb.id, name: S.save.name || 'Player', avatar: S.save.avatar, rank: trainerLevel(), kite: k.name, lat: f.lat, lng: f.lng, at: Date.now() };
 }
 
 function onNearbyMsg(m: NearbyMsg) {

@@ -1,0 +1,59 @@
+    // ---------------------------------------------------------------- AR Kite Battle: Nearby Players
+    // Paste inside `match /databases/{database}/documents { ... }`.
+    // Two separate collections used only by the AR Kite Battle app; no other rule is affected.
+
+    // kiteNearby/{uid}: a player's opt-in presence, filed under a ~2 km map cell.
+    match /kiteNearby/{uid} {
+      function kiteSnapped(v, lim) {
+        // Positions must be snapped to the 0.002° (~220 m) grid, so no app can publish a precise spot.
+        return v is number && math.abs(v) <= lim && math.abs(v * 500 - math.round(v * 500)) < 0.00001;
+      }
+      function kiteText(v, max) { return v is string && v.size() >= 1 && v.size() <= max; }
+      function kitePresence(p) {
+        return p.keys().hasOnly(['cell', 'name', 'avatar', 'rank', 'kite', 'lat', 'lng', 'at', 'expireAt'])
+          && p.keys().hasAll(['cell', 'name', 'avatar', 'rank', 'kite', 'lat', 'lng', 'at', 'expireAt'])
+          && p.cell is string && p.cell.matches('^-?[0-9]{1,5}:-?[0-9]{1,5}$')
+          && kiteText(p.name, 16) && kiteText(p.avatar, 8) && kiteText(p.kite, 24)
+          && p.rank is int && p.rank >= 1 && p.rank <= 99
+          && kiteSnapped(p.lat, 90) && kiteSnapped(p.lng, 180)
+          && p.at == request.time
+          && p.expireAt is timestamp && p.expireAt > request.time && p.expireAt < request.time + duration.value(1, 'h');
+      }
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null && request.auth.uid == uid && kitePresence(request.resource.data);
+      allow delete: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // kiteInbox/{id}: battle challenges and replies between nearby players.
+    match /kiteInbox/{id} {
+      function kiteMine() {
+        return request.auth != null && (resource.data.to == request.auth.uid || resource.data.fromUid == request.auth.uid);
+      }
+      function kiteChallengeFrom(p) {
+        return p.keys().hasOnly(['name', 'avatar', 'rank', 'kite', 'lat', 'lng'])
+          && p.name is string && p.name.size() >= 1 && p.name.size() <= 16
+          && p.avatar is string && p.avatar.size() >= 1 && p.avatar.size() <= 8
+          && p.kite is string && p.kite.size() >= 1 && p.kite.size() <= 24
+          && p.rank is int && p.rank >= 1 && p.rank <= 99
+          && p.lat is number && p.lng is number
+          && math.abs(p.lat * 500 - math.round(p.lat * 500)) < 0.00001
+          && math.abs(p.lng * 500 - math.round(p.lng * 500)) < 0.00001;
+      }
+      allow read, delete: if kiteMine();
+      allow create: if request.auth != null
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.to is string && request.resource.data.to != request.auth.uid && request.resource.data.to.size() <= 128
+        && request.resource.data.code is string && request.resource.data.code.matches('^[A-Z0-9]{5}$')
+        && request.resource.data.at == request.time
+        && request.resource.data.expireAt is timestamp && request.resource.data.expireAt > request.time
+        && request.resource.data.expireAt < request.time + duration.value(2, 'h')
+        // Both players must currently be sharing their presence.
+        && exists(/databases/$(database)/documents/kiteNearby/$(request.auth.uid))
+        && exists(/databases/$(database)/documents/kiteNearby/$(request.resource.data.to))
+        && ((request.resource.data.t == 'challenge'
+              && request.resource.data.keys().hasOnly(['t', 'to', 'fromUid', 'code', 'at', 'expireAt', 'p'])
+              && kiteChallengeFrom(request.resource.data.p))
+            || (request.resource.data.t == 'decline'
+              && request.resource.data.keys().hasOnly(['t', 'to', 'fromUid', 'code', 'busy', 'at', 'expireAt'])
+              && request.resource.data.busy is bool));
+    }

@@ -27,5 +27,5 @@ export default defineConfig({
   base: './',
   plugins: [copyMediapipe()],
   build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
-  test: { environment: 'node' },
+  test: { environment: 'node', include: ['tests/**/*.test.ts'] },
 });

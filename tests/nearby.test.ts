@@ -1,35 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { Nearby, cellsFor, cleanMsg, cleanProfile, fuzz, mergeNearby, type NearbyMsg, type NearbyProfile, type NearbyTransport } from '../src/net/nearby';
+import { Nearby, cellsFor, cleanMsg, cleanProfile, fuzz, mergeNearby, type NearbyMsg, type NearbyTransport, type PublishedProfile } from '../src/net/nearby';
 
-/** In-memory stand-in for Supabase Realtime presence + broadcast. */
+/** In-memory stand-in for the Firebase backend. */
 function memoryHub() {
-  const channels = new Map<string, Map<string, { me: NearbyProfile; on: { presence: (l: NearbyProfile[]) => void; message: (m: NearbyMsg) => void } }>>();
-  const sync = (ch: string) => {
-    const m = channels.get(ch)!;
-    const list = [...m.values()].map((x) => x.me);
-    for (const x of m.values()) x.on.presence(list);
+  const clients = new Map<string, { t: NearbyTransport; me: PublishedProfile | null; watch: string[] }>();
+  const push = () => {
+    for (const c of clients.values()) c.t.onPresence([...clients.values()].filter((o) => o.me && c.watch.includes(o.me.cell)).map((o) => o.me!));
   };
-  return (id: string): NearbyTransport => ({
-    join(ch, me, on) {
-      if (!channels.has(ch)) channels.set(ch, new Map());
-      channels.get(ch)!.set(id, { me, on });
-      sync(ch);
-      return {
-        update: (next) => {
-          channels.get(ch)!.get(id)!.me = next;
-          sync(ch);
-        },
-        send: (msg) => {
-          for (const [other, x] of channels.get(ch)!) if (other !== id) x.on.message(msg);
-        },
-        leave: () => {
-          channels.get(ch)!.delete(id);
-          sync(ch);
-        },
-      };
-    },
-    close() {},
-  });
+  return (id: string): NearbyTransport => {
+    const t: NearbyTransport = {
+      id,
+      onPresence: () => {},
+      onMessage: () => {},
+      setPresence(me, watch) {
+        clients.set(id, { t, me, watch });
+        push();
+      },
+      send(m) {
+        const c = clients.get(m.to);
+        c?.t.onMessage(m);
+        c?.t.onMessage(m); // deliver twice: Nearby must de-duplicate
+      },
+      close() {
+        clients.delete(id);
+        push();
+      },
+    };
+    return t;
+  };
 }
 
 const profile = (name: string) => () => ({ name, avatar: '🦁', rank: 3, kite: 'Rainbow Patang' });
@@ -87,8 +85,8 @@ describe('nearby players', () => {
 
   it('two players near each other see each other and can exchange a challenge', () => {
     const hub = memoryHub();
-    const a = new Nearby('aaa', hub('aaa'), profile('Asha'));
-    const b = new Nearby('bbb', hub('bbb'), profile('Ravi'));
+    const a = new Nearby(hub('aaa'), profile('Asha'));
+    const b = new Nearby(hub('bbb'), profile('Ravi'));
     const got: NearbyMsg[] = [];
     b.onMessage = (m) => got.push(m);
     a.setPosition({ lat: 19.0761, lng: 72.8777 });
@@ -97,7 +95,7 @@ describe('nearby players', () => {
     expect(b.players.map((p) => p.name)).toEqual(['Asha']);
     expect(b.players[0].lat).toBe(19.076); // only the snapped position is shared
     a.send({ t: 'challenge', to: 'bbb', from: { ...b.players[0], id: 'aaa' }, code: 'ABCDE' });
-    expect(got.filter((m) => m.t === 'challenge')).toHaveLength(1); // sent on every shared cell, delivered once
+    expect(got.filter((m) => m.t === 'challenge')).toHaveLength(1); // delivered twice by the transport, shown once
     // Going quiet (e.g. driving) removes you for everyone.
     a.setPosition(null);
     expect(b.players).toHaveLength(0);

@@ -74,21 +74,24 @@ Privacy and safety rules (enforced in `src/net/nearby.ts`, not just the UI):
 
 - **Off by default.** Turning it on shows what will be shared first. It can be turned off from the same sheet or in Settings.
 - **Rough area only:** positions are snapped to a ~220 m grid on the phone before they are sent, and snapped again on receipt.
-- **Only name, avatar, Rank and battle-kite name** are shared. There is no chat. Each app start uses a new random id, so sessions can't be linked.
+- **Only name, avatar, Rank and battle-kite name** are shared. There is no chat. The phone signs in to Firebase anonymously (no email, no Google account); that anonymous id stays the same on one install.
 - **Two-way:** you only see others while you are sharing a real GPS location yourself. Nothing is shared or shown in Virtual Explore (so nobody can teleport around to look for people), at vehicle speed, or while the app is in the background.
-- **Ephemeral:** there is no database table. Players are kept in Supabase Realtime *presence* and disappear when they close the app or turn the feature off.
+- **Short-lived:** a player's entry is deleted when they turn the feature off or leave GPS mode, and is ignored by everyone else 3 minutes after its last refresh (each phone refreshes every 30 s). Challenge messages are deleted as soon as they are read.
 - Challenges are limited to one every 20 seconds, unanswered ones expire after 45 s, and **Ignore player** hides someone's challenges for the session.
 
-### Setting up Supabase (free tier)
+### Backend: Firebase (project `gamoria-in`)
 
-1. Create a project at [supabase.com](https://supabase.com) (free plan). Any region close to your players.
-2. In the project, open **Project Settings → API** (or **API Keys**) and copy the **Project URL** and the **anon** / **publishable** key. These are public client values, meant to be shipped in apps; do **not** use the `service_role` / secret key.
-3. Make sure Realtime allows public channels (**Realtime → Settings**: leave "private channels only" off). No tables or SQL are needed.
-4. In GitHub: **Settings → Secrets and variables → Actions → Variables**, add `SUPABASE_URL` and `SUPABASE_ANON_KEY`. The next APK / Pages build includes Nearby Players. Builds without them simply hide the feature.
+Nearby Players uses Firebase **Anonymous Auth** and two Firestore collections, `kiteNearby/{uid}` (one entry per player who is sharing) and `kiteInbox/{id}` (challenge and decline messages). The web config in `src/net/firebase-config.ts` is a public client value, as Firebase intends; access is controlled by the security rules.
 
-For local builds, put `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env.local`. To test without Supabase, run `npm run nearby-relay` and, in a dev build, set `localStorage['gy.nearbyRelay'] = 'ws://127.0.0.1:9100'`.
+1. **Authentication → Sign-in method:** Anonymous must be enabled (it already is in `gamoria-in`).
+2. **Firestore rules:** paste `firebase/kite-nearby.rules` inside the existing `match /databases/{database}/documents { ... }` block and publish. The snippet only adds the two kite collections; it does not change any other rule. It checks that a player can only write their own entry, that positions are snapped to the ~220 m grid, that field sizes are limited, and that challenges only go between two players who are both sharing.
+3. **Recommended:** in **Firestore → TTL policies**, add a TTL policy on the field `expireAt` for the collection groups `kiteNearby` and `kiteInbox`, so entries from phones that died without cleaning up are removed automatically.
 
-The free tier allows 200 concurrent Realtime connections, enough for an early test group.
+**Testing the rules:** `npm run test:rules` starts the Firestore emulator (via `npx firebase-tools`, Java required) and runs `tests-emulator/`. Set `RULES_FILE=/path/to/full.rules` to test the snippet merged into your full production rules.
+
+**Testing offline:** in a dev build, set `localStorage['gy.nearbyEmulator'] = '{"firestore":{"host":"127.0.0.1","port":8080},"auth":"http://127.0.0.1:9099"}'` to use the Firebase emulators, or run `npm run nearby-relay` and set `localStorage['gy.nearbyRelay'] = 'ws://127.0.0.1:9100'` for a tiny WebSocket stand-in.
+
+The Firebase free (Spark) plan allows 50,000 reads and 20,000 writes a day. Each sharing player writes about 120 times an hour, so this covers a small test group; a larger launch needs the Blaze (pay-as-you-go) plan.
 
 ## Training stages
 
@@ -110,7 +113,7 @@ These are under **Menu → Training**:
 | Hand / fingertip tracking | [MediaPipe Tasks Vision](https://developers.google.com/edge/mediapipe) (on-device) | Free |
 | Camera | `getUserMedia` | Built into the browser |
 | Friend Battle networking | WebRTC via [PeerJS](https://peerjs.com/) (free public signalling + TURN) | Free |
-| Nearby players | [Supabase](https://supabase.com) Realtime presence (no database tables) | Free tier |
+| Nearby players | [Firebase](https://firebase.google.com) Anonymous Auth + Firestore | Free tier (Spark) |
 | Rendering, physics, AI | Custom Canvas 2D engine (this repo) | n/a |
 
 OpenStreetMap attribution is shown on the map, as its licence requires. For heavy production traffic, host your own tiles or use a paid OSM tile provider. The public OSM tile server has a fair-use policy.
@@ -146,7 +149,8 @@ src/
   map/mapview.ts     MapLibre map with zones and the player marker
   net/room.ts        Friend Battle rooms (PeerJS WebRTC, codes, heartbeat)
   net/protocol.ts    messages exchanged between the two phones
-  net/nearby.ts      nearby players: cells, fuzzing, presence merge, Supabase + dev relay transports
+  net/nearby.ts      nearby players: cells, fuzzing, presence merge, dev relay transport
+  net/nearby-firebase.ts  Firestore transport for nearby players
 tests/               unit tests (physics, duel, scene, zones, saves, spawns, catching, rooms, nearby players)
 ```
 

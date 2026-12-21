@@ -11,8 +11,9 @@
  * - Presence is ephemeral: a player disappears when they close the app, turn
  *   the feature off, or stop updating.
  *
- * Transport: Supabase Realtime presence + broadcast channels (no database
- * tables). Each phone joins the 4 nearest ~2 km map cells.
+ * Transport: Firebase (Firestore + anonymous sign-in), see nearby-firebase.ts.
+ * Each phone publishes itself in its own ~2 km map cell and watches the 4
+ * nearest cells.
  */
 
 export interface NearbyProfile {
@@ -37,14 +38,20 @@ export type NearbyMsg =
   | { t: 'challenge'; to: string; from: NearbyProfile; code: string }
   | { t: 'decline'; to: string; from: string; code: string; busy?: boolean };
 
-export interface ChannelHandle {
-  update(me: NearbyProfile): void;
-  send(m: NearbyMsg): void;
-  leave(): void;
-}
+/** Our own presence as published: the profile plus the cell it is filed under. */
+export type PublishedProfile = NearbyProfile & { cell: string };
 
 export interface NearbyTransport {
-  join(channel: string, me: NearbyProfile, on: { presence: (list: NearbyProfile[]) => void; message: (m: NearbyMsg) => void }): ChannelHandle;
+  /** Our session id (the anonymous account id on Firebase). */
+  readonly id: string;
+  /** Publish our presence (null = remove it) and watch these cells for others. */
+  setPresence(me: PublishedProfile | null, watch: string[]): void;
+  /** Everyone currently present in the watched cells (us included). */
+  onPresence: (list: NearbyProfile[]) => void;
+  /** Send a message to another player. */
+  send(m: NearbyMsg): void;
+  /** Messages addressed to us. */
+  onMessage: (m: NearbyMsg) => void;
   close(): void;
 }
 
@@ -81,7 +88,7 @@ export function cellsFor(lat: number, lng: number): string[] {
     [cy + dy, cx],
     [cy, cx + dx],
     [cy + dy, cx + dx],
-  ].map(([y, x]) => `gykite-nearby:${y}:${x}`);
+  ].map(([y, x]) => `${y}:${x}`);
 }
 
 function distanceM(aLat: number, aLng: number, bLat: number, bLng: number): number {
@@ -136,31 +143,41 @@ export function mergeNearby(lists: Iterable<NearbyProfile[]>, myId: string, here
 
 export const newSessionId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
-/** Keeps our presence in the right cells and gathers everyone else's. */
+/** Keeps our presence in the right cell and gathers everyone else's. */
 export class Nearby {
   players: NearbyPlayer[] = [];
   onPlayers: (list: NearbyPlayer[]) => void = () => {};
   onMessage: (m: NearbyMsg) => void = () => {};
-  private channels = new Map<string, { h: ChannelHandle; list: NearbyProfile[] }>();
+  private present: NearbyProfile[] = [];
   private here: { lat: number; lng: number } | null = null;
-  private me: NearbyProfile | null = null;
+  private me: PublishedProfile | null = null;
   private lastSent = 0;
   private seen = new Map<string, number>();
   private timer: ReturnType<typeof setInterval>;
 
   constructor(
-    readonly id: string,
     private transport: NearbyTransport,
     private profile: () => Pick<NearbyProfile, 'name' | 'avatar' | 'rank' | 'kite'>,
   ) {
+    transport.onPresence = (list) => {
+      this.present = list;
+      this.emit();
+    };
+    transport.onMessage = (m) => this.receive(m);
     this.timer = setInterval(() => this.refresh(true), REFRESH_MS);
+  }
+
+  get id() {
+    return this.transport.id;
   }
 
   /** Call with each GPS fix; pass null to stop sharing (e.g. moving too fast). */
   setPosition(pos: { lat: number; lng: number } | null) {
     if (!pos) {
+      if (this.here || this.me) this.transport.setPresence(null, []);
       this.here = null;
-      this.leaveAll();
+      this.me = null;
+      this.present = [];
       this.emit();
       return;
     }
@@ -169,12 +186,12 @@ export class Nearby {
   }
 
   send(m: NearbyMsg) {
-    for (const { h } of this.channels.values()) h.send(m);
+    this.transport.send(m);
   }
 
   stop() {
     clearInterval(this.timer);
-    this.leaveAll();
+    this.transport.setPresence(null, []);
     this.transport.close();
     this.players = [];
   }
@@ -184,142 +201,63 @@ export class Nearby {
     const f = fuzz(this.here.lat, this.here.lng);
     const moved = !this.me || this.me.lat !== f.lat || this.me.lng !== f.lng;
     const now = Date.now();
-    if (!moved && !force && now - this.lastSent < REFRESH_MS) {
-      this.emit();
-      return;
-    }
-    this.me = { id: this.id, ...this.profile(), lat: f.lat, lng: f.lng, at: now };
+    if (!moved && !force && now - this.lastSent < REFRESH_MS) return this.emit();
+    const cells = cellsFor(this.here.lat, this.here.lng);
+    this.me = { id: this.transport.id, ...this.profile(), lat: f.lat, lng: f.lng, at: now, cell: cells[0] };
     this.lastSent = now;
-    const want = new Set(cellsFor(this.here.lat, this.here.lng));
-    for (const [name, c] of this.channels) {
-      if (!want.has(name)) {
-        c.h.leave();
-        this.channels.delete(name);
-      }
-    }
-    for (const name of want) {
-      const cur = this.channels.get(name);
-      if (cur) cur.h.update(this.me);
-      else {
-        const entry = { h: null as unknown as ChannelHandle, list: [] as NearbyProfile[] };
-        entry.h = this.transport.join(name, this.me, {
-          presence: (list) => {
-            entry.list = list;
-            this.emit();
-          },
-          message: (m) => {
-            if (m.to !== this.id) return;
-            // Messages go out on every shared cell: deliver each one only once.
-            const key = m.t === 'challenge' ? `c:${m.from.id}:${m.code}` : `d:${m.from}:${m.code}`;
-            const now = Date.now();
-            for (const [k, t] of this.seen) if (now - t > 120_000) this.seen.delete(k);
-            if (this.seen.has(key)) return;
-            this.seen.set(key, now);
-            this.onMessage(m);
-          },
-        });
-        this.channels.set(name, entry);
-      }
-    }
+    this.transport.setPresence(this.me, cells);
     this.emit();
   }
 
-  private leaveAll() {
-    for (const c of this.channels.values()) c.h.leave();
-    this.channels.clear();
-    this.me = null;
+  private receive(m: NearbyMsg) {
+    if (m.to !== this.transport.id) return;
+    // Deliver each message once, even if the transport repeats it.
+    const key = m.t === 'challenge' ? `c:${m.from.id}:${m.code}` : `d:${m.from}:${m.code}`;
+    const now = Date.now();
+    for (const [k, t] of this.seen) if (now - t > 120_000) this.seen.delete(k);
+    if (this.seen.has(key)) return;
+    this.seen.set(key, now);
+    this.onMessage(m);
   }
 
   private emit() {
-    this.players = this.here ? mergeNearby([...this.channels.values()].map((c) => c.list), this.id, this.here, Date.now()) : [];
+    this.players = this.here ? mergeNearby([this.present], this.transport.id, this.here, Date.now()) : [];
     this.onPlayers(this.players);
   }
 }
 
-// ---------------------------------------------------------------- transports
-
-/** Supabase Realtime (presence + broadcast). Loaded only when the feature is on. */
-export async function supabaseTransport(url: string, key: string, myId: string): Promise<NearbyTransport> {
-  const { createClient } = await import('@supabase/supabase-js');
-  const sb = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false }, realtime: { params: { eventsPerSecond: 5 } } });
-  return {
-    join(name, me, on) {
-      let current = me;
-      const ch = sb.channel(name, { config: { presence: { key: myId, enabled: true }, broadcast: { self: false } } });
-      ch.on('presence', { event: 'sync' }, () => {
-        const state = ch.presenceState();
-        const list: NearbyProfile[] = [];
-        for (const metas of Object.values(state)) {
-          const p = cleanProfile(metas[metas.length - 1]);
-          if (p) list.push(p);
-        }
-        on.presence(list);
-      });
-      ch.on('broadcast', { event: 'msg' }, ({ payload }) => {
-        const m = cleanMsg(payload);
-        if (m) on.message(m);
-      });
-      ch.subscribe((status) => {
-        if (status === 'SUBSCRIBED') void ch.track(current);
-      });
-      return {
-        update(next) {
-          current = next;
-          void ch.track(next);
-        },
-        send(m) {
-          void ch.send({ type: 'broadcast', event: 'msg', payload: m });
-        },
-        leave() {
-          void ch.untrack().finally(() => sb.removeChannel(ch));
-        },
-      };
-    },
-    close() {
-      void sb.removeAllChannels();
-    },
-  };
-}
+// ---------------------------------------------------------------- dev transport
 
 /**
  * Development-only transport: a tiny WebSocket relay (scripts/nearby-relay.mjs)
- * with the same behaviour, so the feature can be tested without a Supabase project.
+ * that behaves like the Firebase one, so the feature can be tested offline.
  */
-export function relayTransport(wsUrl: string, myId: string): NearbyTransport {
+export function relayTransport(wsUrl: string, id: string): NearbyTransport {
   const ws = new WebSocket(wsUrl);
-  const handlers = new Map<string, { presence: (l: NearbyProfile[]) => void; message: (m: NearbyMsg) => void }>();
   const queue: string[] = [];
   const out = (o: object) => {
     const s = JSON.stringify(o);
     if (ws.readyState === WebSocket.OPEN) ws.send(s);
     else queue.push(s);
   };
+  const t: NearbyTransport = {
+    id,
+    onPresence: () => {},
+    onMessage: () => {},
+    setPresence: (me, watch) => out({ op: 'presence', id, me, watch }),
+    send: (m) => out({ op: 'send', msg: m }),
+    close: () => ws.close(),
+  };
   ws.onopen = () => queue.splice(0).forEach((s) => ws.send(s));
   ws.onmessage = (e) => {
     const d = JSON.parse(String(e.data));
-    const h = handlers.get(d.ch);
-    if (!h) return;
-    if (d.op === 'presence') h.presence((d.list as unknown[]).map(cleanProfile).filter((p): p is NearbyProfile => !!p));
+    if (d.op === 'presence') t.onPresence((d.list as unknown[]).map(cleanProfile).filter((p): p is NearbyProfile => !!p));
     if (d.op === 'msg') {
       const m = cleanMsg(d.msg);
-      if (m) h.message(m);
+      if (m) t.onMessage(m);
     }
   };
-  return {
-    join(name, me, on) {
-      handlers.set(name, on);
-      out({ op: 'join', ch: name, id: myId, me });
-      return {
-        update: (next) => out({ op: 'update', ch: name, id: myId, me: next }),
-        send: (m) => out({ op: 'send', ch: name, msg: m }),
-        leave: () => {
-          handlers.delete(name);
-          out({ op: 'leave', ch: name, id: myId });
-        },
-      };
-    },
-    close: () => ws.close(),
-  };
+  return t;
 }
 
 export function cleanMsg(m: unknown): NearbyMsg | null {
