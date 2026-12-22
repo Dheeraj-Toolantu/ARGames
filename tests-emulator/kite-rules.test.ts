@@ -88,3 +88,34 @@ describe('kiteInbox', () => {
     await assertFails(addDoc(collection(env.authenticatedContext('stranger').firestore(), 'kiteInbox'), challenge('ravi', 'stranger')));
   });
 });
+
+describe('kiteCatches', () => {
+  const win = () => Math.floor(Date.now() / 600_000);
+  const caught = (w = win(), over: Record<string, unknown> = {}) => ({
+    cell: '951:3641', win: w, at: serverTimestamp(), expireAt: Timestamp.fromMillis((w + 1) * 600_000 + 300_000), ...over,
+  });
+  const id = (w = win(), c = 'w_19_109518_-30259') => `kiteCatches/${c}_${w}`;
+  it('the first catcher wins; nobody can claim, change or delete it after', async () => {
+    const asha = env.authenticatedContext('asha').firestore();
+    const ravi = env.authenticatedContext('ravi').firestore();
+    await assertSucceeds(setDoc(doc(asha, id()), caught()));
+    await assertFails(setDoc(doc(ravi, id()), caught()));
+    await assertFails(setDoc(doc(asha, id()), caught()));
+    await assertFails(deleteDoc(doc(asha, id())));
+    // Everyone signed in sees that it's gone.
+    await assertSucceeds(getDocs(query(collection(ravi, 'kiteCatches'), where('cell', 'in', ['951:3641']))));
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), id())));
+  });
+  it('only accepts current kites, with no extra data', async () => {
+    const db = env.authenticatedContext('asha').firestore();
+    await assertFails(setDoc(doc(db, id(win() + 1)), caught(win() + 1)));
+    await assertFails(setDoc(doc(db, id(win() - 5)), caught(win() - 5)));
+    await assertFails(setDoc(doc(db, id(win(), 'w_19_1_2')), caught(win() - 1)));
+    await assertFails(setDoc(doc(db, 'kiteCatches/hello'), caught()));
+    await assertFails(setDoc(doc(db, id(win(), 'w_19_5_6')), caught(win(), { by: 'asha' })));
+    await assertFails(setDoc(doc(db, id(win(), 'w_19_5_7')), caught(win(), { cell: 'near the park' })));
+    await assertFails(setDoc(doc(db, id(win(), 'w_19_5_8')), caught(win(), { expireAt: later(600) })));
+    await assertFails(setDoc(doc(db, id(win(), 'w_19_5_9')), caught(win(), { at: Timestamp.fromMillis(0) })));
+    await assertFails(setDoc(doc(env.unauthenticatedContext().firestore(), id(win(), 'w_19_5_10')), caught()));
+  });
+});

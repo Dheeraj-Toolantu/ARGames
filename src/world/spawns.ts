@@ -18,6 +18,8 @@ export interface WildKite extends LatLng {
   level: number;
   /** Epoch ms when it flies away. */
   expires: number;
+  /** Epoch ms when it first appears (kites pop up through each window). */
+  appears?: number;
 }
 
 export interface Place extends LatLng {
@@ -30,7 +32,9 @@ export interface Place extends LatLng {
 
 export const SPAWN_CELL_M = 70;
 export const SPAWN_WINDOW_MS = 10 * 60 * 1000;
-export const SPAWN_CHANCE = 0.16;
+export const SPAWN_CHANCE = 0.22;
+/** Kites appear spread over the first part of each window. */
+export const APPEAR_SPREAD = 0.45;
 /** How close you must be to tap a kite, stop or arena. */
 export const INTERACT_M = 70;
 
@@ -91,7 +95,11 @@ export function wildKitesNear(p: LatLng, now: number, trainerLevel: number, radi
       // Stagger lifetimes so kites don't all vanish at once.
       const expires = (win + 1) * SPAWN_WINDOW_MS - Math.floor(r() * 3 * 60 * 1000);
       if (expires <= now) continue;
-      out.push({ id: `w:${band}:${cx + dx}:${cy + dy}:${win}`, species, level, expires, ...pos });
+      // Kites pop up at different moments through the window (drawn last, so the
+      // rest of the spawn stays the same), which is what makes the alerts fire.
+      const appears = win * SPAWN_WINDOW_MS + Math.floor(r() * SPAWN_WINDOW_MS * APPEAR_SPREAD);
+      if (appears > now) continue;
+      out.push({ id: `w:${band}:${cx + dx}:${cy + dy}:${win}`, species, level, expires, appears, ...pos });
     }
   }
   return out;

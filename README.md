@@ -1,6 +1,6 @@
 # GameYudhh · AR Kite Battle
 
-**Fly · Fight · Collect.** A location-based AR kite game. Explore a real-world map, find wild kites near you, catch them by flicking a hook with your fingertip (through the camera in AR, or in a 2D sky), spin Kite Stops at real landmarks and battle champions at Sky Arenas in real parks.
+**Fly · Fight · Collect.** A location-based AR kite game. Explore a real-world map, find wild kites near you, catch them by flying your own kite in AR and snagging their string with a hook, spin Kite Stops at real landmarks and battle champions at Sky Arenas in real parks.
 
 This is the MVP from the BRD (Appendix A), built as an installable web app (PWA) so it runs on Android, iPhone and desktop with no app-store install.
 
@@ -139,8 +139,10 @@ In battles, the **VS bar** at the top shows both HP numbers. Where the strings c
 
 The main screen is a live map of your real surroundings (MapLibre + OpenStreetMap), with your avatar following your GPS.
 
-- **🪁 Wild kites** appear around you and move to new spots every 10 minutes. Spawns are generated from your map cell and the current time, so two players standing in the same place see the same kites, with no server needed. There are 11 original species, from common *Patang* to the legendary *Golden Makar*.
-- **Catching:** walk within ~70 m and tap a kite. It flutters in your sky, in AR through the camera or in 2D. **Flick a hook up with your fingertip** to throw it. Land inside the shrinking coloured ring for *Nice / Great / Excellent* bonuses, and circle the hook before flicking for a *Curve* bonus. The hook wobbles up to 3 times; the kite may break free or fly away. Silver and Golden hooks catch better. With fingertip tracking on, an index-finger flick in front of the camera throws too.
+- **🪁 Wild kites** pop up around you one by one through each 10-minute window and fly off when it ends. Spawns are generated from your map cell and the current time, so two players standing in the same place see the same kites at the same moment. There are 11 original species, from common *Patang* to the legendary *Golden Makar*.
+- **📳 Spawn alerts:** when a wild kite appears within ~300 m, the phone vibrates and plays a wind-chime jingle, and a banner shows what it is, how far and which way (rarer kites get a longer chime, more buzzes and a shinier banner). Every nearby player gets the same alert at the same moment. Alerts also come on the home screen and menus while the app is open, but never during a battle or a catch. Tap the banner to go after it.
+- **Catching (AR only):** you can see every wild kite on the map and watch any of them in 2D, but to **catch** one you must be within range (~70 m, the circle around you) and in **AR** (camera on). You fly *your own* kite (drag on the sky, or use your fingertip with tracking on) with a 🪝 hook swinging under it on a short line. Steer the hook into the wild kite's trailing string to snag it; agile kites dodge. Each snag uses one hook. Then hold **PULL** to reel it in while it fights back: when it flashes **!** it is about to yank, so ease off until the yank passes. Pulling through yanks builds strain and snaps your line, and the kite may then escape. Rare and high-level kites reel in slower and yank more often; Silver and Golden hooks reach further, reel faster and hold harder. You have 90 seconds to hook it before it drifts away. The first-time tutorial kite can also be caught in 2D.
+- **Caught kites vanish for everyone:** the first player to land a kite claims it, and it disappears from every nearby player's map and AR view, with a short "caught by another player" notice. If two players land it at the same moment, only the first claim counts. Catches made in virtual explore stay on that phone.
 - **🎐 Kite Stops** are real public landmarks (artworks, monuments, fountains, viewpoints) from OpenStreetMap. Spin one for hooks, coins and XP; it refills after 5 minutes.
 - **🏟️ Sky Arenas** are real named parks. Challenge the champion in a string duel with your battle kite. A win gives coins, Golden Hooks and XP, and the arena then rests for an hour.
 - **Kites / Kite Dex:** see your collection with Sky Power (SP), power kites up with coins, choose your battle kite, release extras, and fill the 11-entry Dex.
@@ -176,11 +178,11 @@ Privacy and safety rules (enforced in `src/net/nearby.ts`, not just the UI):
 
 ### Backend: Firebase (project `gamoria-in`)
 
-Nearby Players uses Firebase **Anonymous Auth** and two Firestore collections, `kiteNearby/{uid}` (one entry per player who is sharing) and `kiteInbox/{id}` (challenge and decline messages). The web config in `src/net/firebase-config.ts` is a public client value, as Firebase intends; access is controlled by the security rules.
+Nearby Players uses Firebase **Anonymous Auth** and two Firestore collections, `kiteNearby/{uid}` (one entry per player who is sharing) and `kiteInbox/{id}` (challenge and decline messages). Shared catches use a third, `kiteCatches/{id}`: one tiny document per caught wild kite (`cell`, `win`, `at`, `expireAt`), with no player id or position beyond the ~2 km cell. The rules let the first catcher create it and nobody change or delete it. The web config in `src/net/firebase-config.ts` is a public client value, as Firebase intends; access is controlled by the security rules.
 
 1. **Authentication → Sign-in method:** Anonymous must be enabled (it already is in `gamoria-in`).
-2. **Firestore rules:** paste `firebase/kite-nearby.rules` inside the existing `match /databases/{database}/documents { ... }` block and publish. The snippet only adds the two kite collections; it does not change any other rule. It checks that a player can only write their own entry, that positions are snapped to the ~220 m grid, that field sizes are limited, and that challenges only go between two players who are both sharing.
-3. **Recommended:** in **Firestore → TTL policies**, add a TTL policy on the field `expireAt` for the collection groups `kiteNearby` and `kiteInbox`, so entries from phones that died without cleaning up are removed automatically.
+2. **Firestore rules:** paste `firebase/kite-nearby.rules` inside the existing `match /databases/{database}/documents { ... }` block and publish. The snippet only adds the three kite collections; it does not change any other rule. It checks that a player can only write their own entry, that positions are snapped to the ~220 m grid, that field sizes are limited, and that challenges only go between two players who are both sharing.
+3. **Recommended:** in **Firestore → TTL policies**, add a TTL policy on the field `expireAt` for the collection groups `kiteNearby`, `kiteInbox` and `kiteCatches`, so entries from phones that died without cleaning up are removed automatically.
 
 **Testing the rules:** `npm run test:rules` starts the Firestore emulator (via `npx firebase-tools`, Java required) and runs `tests-emulator/`. Set `RULES_FILE=/path/to/full.rules` to test the snippet merged into your full production rules.
 
@@ -216,7 +218,7 @@ OpenStreetMap attribution is shown on the map, as its licence requires. For heav
 ## Privacy and safety (BRD §14)
 
 - Camera frames are analysed on the device and are never uploaded or stored.
-- Location is used only when you tap **Use My Location**. It is never shown to other players. Friend Battle sends only your player name, avatar, kite and in-game kite position, never your location. Nearby Players is opt-in and shares only a rough area (~220 m grid); see [Nearby players](#-nearby-players-opt-in).
+- Location is used only when you tap **Use My Location**. It is never shown to other players. Friend Battle sends only your player name, avatar, kite and in-game kite position, never your location. Nearby Players is opt-in and shares only a rough area (~220 m grid); see [Nearby players](#-nearby-players-opt-in). To hide kites that others caught, the Sky Map asks the server for catches in the ~2 km areas around you; when you catch a kite it records only that this kite is gone, not who caught it.
 - Rewards are only placed in OSM parks. The game never asks you to visit roads, rooftops or private property, and never asks you to chase birds. The kite fight is entirely virtual.
 - Pause is always available, and the game pauses automatically when the app goes to the background.
 
@@ -262,6 +264,7 @@ npm run build      # type-check + production build into dist/
 ## Not in this MVP yet (needs a backend or native app)
 
 - **Random matchmaking and battles with more than 2 players.** Battles are 1 vs 1, with a friend (room code) or a nearby player (challenge); arena and Champion Cup opponents are computer-controlled. Because the host's phone is the referee, a modified app could cheat; a server-side referee would be needed for ranked play. Nearby Players has no reporting or blocking beyond "Ignore player" for the session.
+- **Spawn alerts while the app is closed or in the background.** Alerts work while the app is open. Push notifications to a closed app would need a server sending Firebase Cloud Messaging and a native notification plugin. Catches are checked only by the rules (first claim wins); a modified app could claim kites it never caught, and a server-side check would be needed to stop that.
 - **Google / Apple / phone sign-in, online leaderboards, server-side reward validation** (BRD FR-001, AC-07). Progress is currently saved in the browser.
 - **World-tracked AR with depth (ARCore / ARKit) and geospatial anchors.** The browser version uses camera overlay, gyroscope look and colour-based sky segmentation. The BRD recommends Unity AR Foundation for full native AR.
 - **Bird detection and ML segmentation models.** The current sky detector is a fast heuristic.

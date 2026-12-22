@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { SPAWN_WINDOW_MS, catchChance, parsePlaces, pickSpecies, throwQuality, virtualPlacesNear, wildKitesNear } from '../src/world/spawns';
+import { APPEAR_SPREAD, SPAWN_WINDOW_MS, catchChance, parsePlaces, pickSpecies, throwQuality, virtualPlacesNear, wildKitesNear } from '../src/world/spawns';
 import { SPECIES, kiteStats, skyPower, speciesById } from '../src/world/species';
 import { distanceM } from '../src/map/zones';
 
 const shivaji = { lat: 19.0269, lng: 72.8383 };
-const T = 1_800_000_000_000;
+// 6 minutes into a spawn window: by then every kite of the window has appeared.
+const T = 1_800_000_000_000 + 6 * 60 * 1000;
 
 describe('wild kite spawns', () => {
   it('are deterministic for the same place and time', () => {
@@ -26,6 +27,19 @@ describe('wild kite spawns', () => {
     const a = new Set(wildKitesNear(shivaji, T, 5).map((w) => w.id));
     const b = wildKitesNear(shivaji, T + SPAWN_WINDOW_MS, 5).map((w) => w.id);
     expect(b.some((id) => !a.has(id))).toBe(true);
+  });
+
+  it('pop up one by one through the window, and stay put once they appear', () => {
+    const start = 1_800_000_000_000;
+    const counts = [0, 0.1, 0.2, 0.3, APPEAR_SPREAD].map((f) => wildKitesNear(shivaji, start + f * SPAWN_WINDOW_MS + 1, 5).length);
+    for (let i = 1; i < counts.length; i++) expect(counts[i]).toBeGreaterThanOrEqual(counts[i - 1]);
+    expect(counts[counts.length - 1]).toBeGreaterThan(counts[0] + 2);
+    const early = wildKitesNear(shivaji, start + 0.2 * SPAWN_WINDOW_MS, 5);
+    const later = new Map(wildKitesNear(shivaji, start + 0.4 * SPAWN_WINDOW_MS, 5).map((w) => [w.id, w]));
+    for (const w of early) {
+      expect(w.appears).toBeLessThanOrEqual(start + 0.2 * SPAWN_WINDOW_MS);
+      expect(later.get(w.id)?.species.id).toBe(w.species.id);
+    }
   });
 
   it('a nearby player sees the same kites in the overlap', () => {

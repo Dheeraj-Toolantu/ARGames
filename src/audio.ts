@@ -46,6 +46,23 @@ export const sfx = {
   win: () => enabled && [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.25, 'triangle', 0.1, 0, i * 0.12)),
   lose: () => enabled && [392, 330, 262].forEach((f, i) => tone(f, 0.3, 'triangle', 0.1, 0, i * 0.16)),
   click: () => enabled && tone(660, 0.05, 'triangle', 0.06),
+  /** A wild kite appeared: a whistle swoop and a wind-chime run; rarer kites get a longer, sparklier run. */
+  spawn: (rarity: number) => {
+    if (!enabled) return;
+    tone(520, 0.22, 'sine', 0.08, 700);
+    const run = [1047, 1319, 1568, 2093, 2637, 3136];
+    const n = 3 + Math.min(3, rarity);
+    for (let i = 0; i < n; i++) tone(run[i], 0.35, 'triangle', 0.07, 0, 0.18 + i * 0.07);
+    if (rarity >= 3) [784, 988, 1175].forEach((f, i) => tone(f, 0.6, 'sine', 0.05, 0, 0.7 + i * 0.04));
+  },
+  /** A kite you could see was caught by someone else. */
+  gone: () => enabled && (tone(880, 0.12, 'triangle', 0.06), tone(587, 0.3, 'triangle', 0.06, -120, 0.1)),
+};
+
+/** Vibration patterns. */
+export const RUMBLE = {
+  /** A wild kite appeared nearby: flutter, flutter, long. Rarer = more flutters. */
+  spawn: (rarity: number) => [...Array.from({ length: 2 + Math.min(3, rarity) }, () => [70, 50]).flat(), 260],
 };
 
 /** Gentle pentatonic loop for background music. */

@@ -1,17 +1,24 @@
 import type { Settings } from '../storage';
 import type { HandTracker } from '../input/hand';
-import type { WildKite, HookType, ThrowQuality } from '../world/spawns';
-import { catchChance, throwQuality } from '../world/spawns';
+import type { WildKite, HookType } from '../world/spawns';
+import { hookReach, hookTouches, newReel, reelParams, stepReel, type ReelParams, type ReelState } from '../world/hooking';
 import { drawCover } from '../ar/camera';
 import { sfx, buzz } from '../audio';
 import { makeRng, clamp } from './rng';
 import { drawKite, drawSky2D, drawGround2D, makeBackdrop, type Backdrop } from './render';
-import type { Theme } from '../data';
+import type { KiteDef, Theme } from '../data';
 
 /**
- * Catch encounter: a wild kite flutters in the sky and the player flicks a
- * hook at it with a fingertip. A shrinking ring rewards good timing, and
- * spinning the hook before the flick throws a curve for a bonus.
+ * Catch encounter (langar). You fly your own kite with a hook hanging under it
+ * on a short line. Steer so the hook snags the wild kite's trailing string,
+ * then hold Pull to reel it in. It fights back: when it flashes "!" it's about
+ * to yank, so ease off until the yank passes, or the strain snaps your line.
+ *
+ * Catching needs AR (the camera on). In 2D the kite can be watched but not
+ * hooked (`canCatch: false`).
+ *
+ * Coordinates: x in screen heights from the left edge (0..aspect), y in
+ * screen heights from the top (0..1, down).
  */
 
 export interface EncounterConfig {
@@ -24,66 +31,90 @@ export interface EncounterConfig {
   handMirror: boolean;
   seed: number;
   theme: Theme;
-  /** Called when a throw starts; return false if no hook of this type is left. */
+  /** Your kite. */
+  kite: Pick<KiteDef, 'colors' | 'tail'>;
+  /** False = watch only (2D): the kite can be seen but not hooked. */
+  canCatch: boolean;
+  /** Asked when the hook snags the string: a reason it can't be hooked right now (out of range...), or null. */
+  canHook?: () => string | null;
+  /** Called when the hook snags the string: uses up one hook. Return null if none are left. */
   takeHook: () => HookType | null;
 }
 
-export type EncounterState = 'aim' | 'flying' | 'capture' | 'caught' | 'fled';
+export type EncounterState = 'fly' | 'reel' | 'landing' | 'caught' | 'fled' | 'gone';
 
 export interface EncounterHud {
   state: EncounterState;
   message: string;
-  ring: number;
-  ringColor: string;
-  curveReady: boolean;
+  /** Reel-in progress and line strain, 0..1. */
+  progress: number;
+  strain: number;
+  /** The wild kite is about to yank, or yanking now. */
+  warn: boolean;
+  yank: boolean;
+  /** Seconds until the wild kite flies off (while not hooked). */
+  timeLeft: number;
 }
 
 export interface EncounterResult {
   caught: boolean;
+  /** Hooks used. */
   throws: number;
-  quality: ThrowQuality;
-  curve: boolean;
+  /** Someone else caught it (or it vanished) during the encounter. */
+  gone?: boolean;
 }
 
-interface Ball {
+interface P {
   x: number;
   y: number;
-  vx: number;
-  vy: number;
-  z: number;
-  spin: number;
-  curve: boolean;
-  hook: HookType;
+  px: number;
+  py: number;
 }
 
-const REST = { x: 0.5, y: 0.86 };
-const FLIGHT_T = 0.55;
-const G = 2.2;
+const ROPE_N = 14;
+const ROPE_SEG = 0.024;
+const HOOK_LINE = 0.1;
+const FLY_TIME = 90;
+const LINE_LEN = 1.05;
 
 export class Encounter {
   private ctx: CanvasRenderingContext2D;
   private W = 1;
   private H = 1;
+  private A = 0.5;
   private dpr = 1;
   private raf = 0;
   private last = 0;
   private t = 0;
   private rng: () => number;
   private bd: Backdrop;
-  private state: EncounterState = 'aim';
-  private kite = { x: 0.5, y: 0.35, baseX: 0.5, baseY: 0.32, dodge: 0, dodgeV: 0, angle: 0 };
-  private tail: { x: number; y: number }[] = [];
-  private ball: Ball | null = null;
-  private grab: { id: number; pts: { x: number; y: number; t: number }[]; spinAcc: number; lastAng: number | null } | null = null;
-  private dragPos: { x: number; y: number } | null = null;
-  private capture = { t: 0, wobbles: 0, success: false, quality: 'none' as ThrowQuality, curve: false };
+  private state: EncounterState = 'fly';
+  /** Your kite. */
+  private me = { x: 0.3, y: 0.55, vx: 0, vy: 0, angle: 0 };
+  private hook: P = { x: 0.3, y: 0.65, px: 0.3, py: 0.65 };
+  private meTail: { x: number; y: number }[] = [];
+  /** The wild kite and its trailing broken string. */
+  private wild = { x: 0.5, y: 0.3, vx: 0, vy: 0, angle: 0, dodgeX: 0, dodgeY: 0, scale: 1, alpha: 1 };
+  private rope: P[] = [];
+  private wildTail: { x: number; y: number }[] = [];
+  private reel: ReelState | null = null;
+  private rp: ReelParams;
+  private hookType: HookType = 'hook';
+  private usedHook: HookType = 'hook';
+  private throws = 0;
+  private flyLeft = FLY_TIME;
+  private pull = false;
+  private keys = new Set<string>();
+  private steer = { x: 0, y: 0 };
+  private pointer: { x: number; y: number } | null = null;
   private message = '';
   private messageT = 0;
-  private throws = 0;
-  private spinFx = 0;
-  private dodgedThisThrow = false;
+  private blockT = 0;
+  private landT = 0;
   private ended = false;
-  private pendingHook: HookType = 'hook';
+  private lastWarn = false;
+  private lastYank = false;
+  private touching = 0;
 
   onHud: (h: EncounterHud) => void = () => {};
   onEnd: (r: EncounterResult) => void = () => {};
@@ -92,12 +123,20 @@ export class Encounter {
     this.ctx = canvas.getContext('2d')!;
     this.rng = makeRng(cfg.seed);
     this.bd = makeBackdrop(cfg.seed);
+    this.rp = reelParams(cfg.wild.species, cfg.wild.level, 'hook');
     this.resize();
+    this.me.x = this.A * 0.3;
+    this.hook = { x: this.me.x, y: this.me.y + HOOK_LINE, px: this.me.x, py: this.me.y + HOOK_LINE };
+    this.wild.x = this.A * 0.62;
+    for (let i = 0; i < ROPE_N; i++) this.rope.push({ x: this.wild.x, y: this.wild.y + 0.05 + i * ROPE_SEG, px: this.wild.x, py: this.wild.y + 0.05 + i * ROPE_SEG });
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKey);
+    window.addEventListener('keyup', this.onKey);
     canvas.addEventListener('pointerdown', this.onDown);
     canvas.addEventListener('pointermove', this.onMove);
     canvas.addEventListener('pointerup', this.onUp);
     canvas.addEventListener('pointercancel', this.onUp);
+    if (!cfg.canCatch) this.say('👀 Watching only. Turn on AR to hook this kite.', 6);
   }
 
   start() {
@@ -112,12 +151,7 @@ export class Encounter {
         } catch {
           /* skip frame */
         }
-        if (this.cfg.hand.jumpQueued) {
-          this.cfg.hand.jumpQueued = false;
-          const tip = this.cfg.hand.state.tip;
-          // Fingertip flick: throw toward where the finger points.
-          if (this.state === 'aim') this.throwBall(((tip?.u ?? 0.5) - REST.x) / FLIGHT_T, (this.kite.y - REST.y - 0.5 * G * FLIGHT_T * FLIGHT_T) / FLIGHT_T, false);
-        }
+        this.cfg.hand.jumpQueued = false;
         this.cfg.hand.cutQueued = false;
       }
       this.update(dt);
@@ -129,10 +163,39 @@ export class Encounter {
   destroy() {
     cancelAnimationFrame(this.raf);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('keyup', this.onKey);
   }
 
   setHook(h: HookType) {
-    this.pendingHook = h;
+    this.hookType = h;
+  }
+
+  /** Hold to pull the string in (reel when hooked; fly faster otherwise). */
+  hold(on: boolean) {
+    this.pull = on;
+  }
+
+  /** On-screen stick, -1..1 (y up). */
+  setStick(x: number, y: number) {
+    this.steer.x = x;
+    this.steer.y = y;
+  }
+
+  /** Someone else caught it (or it is no longer there): it flies away. */
+  gone(msg: string) {
+    if (this.ended || this.state === 'landing' || this.state === 'caught') return;
+    this.state = 'gone';
+    this.reel = null;
+    this.say(msg, 3);
+    this.finish({ caught: false, throws: this.throws, gone: true }, 2.4);
+  }
+
+  /** Player chose to leave. */
+  run() {
+    if (this.ended) return;
+    this.ended = true;
+    this.onEnd({ caught: false, throws: this.throws });
   }
 
   // ---------------------------------------------------------------- input
@@ -144,221 +207,338 @@ export class Encounter {
     this.dpr = this.cfg.settings.lowPower ? 1 : Math.min(2, window.devicePixelRatio || 1);
     this.W = Math.max(1, Math.round(r.width * this.dpr));
     this.H = Math.max(1, Math.round(r.height * this.dpr));
+    this.A = this.W / this.H;
     this.canvas.width = this.W;
     this.canvas.height = this.H;
   }
 
-  private norm(e: PointerEvent) {
+  private toWorld(e: PointerEvent) {
     const r = this.canvas.getBoundingClientRect();
-    return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+    return { x: (e.clientX - r.left) / r.height, y: (e.clientY - r.top) / r.height };
   }
 
   private onDown = (e: PointerEvent) => {
-    if (this.state !== 'aim' || this.grab) return;
-    const p = this.norm(e);
-    if (p.y < 0.45) return; // flick from the lower half of the screen
     this.canvas.setPointerCapture?.(e.pointerId);
-    this.grab = { id: e.pointerId, pts: [{ ...p, t: performance.now() }], spinAcc: 0, lastAng: null };
-    this.dragPos = p;
+    this.pointer = this.toWorld(e);
   };
-
   private onMove = (e: PointerEvent) => {
-    const g = this.grab;
-    if (!g || g.id !== e.pointerId) return;
-    const p = this.norm(e);
-    const now = performance.now();
-    g.pts.push({ ...p, t: now });
-    while (g.pts.length > 2 && now - g.pts[0].t > 100) g.pts.shift();
-    this.dragPos = p;
-    // Circling the hook builds spin for a curve throw.
-    const ang = Math.atan2(p.y - REST.y, (p.x - REST.x) * (this.W / this.H));
-    if (g.lastAng != null && Math.hypot(p.x - REST.x, p.y - REST.y) < 0.2) {
-      let d = ang - g.lastAng;
-      if (d > Math.PI) d -= 2 * Math.PI;
-      if (d < -Math.PI) d += 2 * Math.PI;
-      g.spinAcc += d;
-    }
-    g.lastAng = ang;
+    if (this.pointer) this.pointer = this.toWorld(e);
+  };
+  private onUp = () => {
+    this.pointer = null;
+  };
+  private onKey = (e: KeyboardEvent) => {
+    const k = e.key.toLowerCase();
+    if (e.type === 'keydown') this.keys.add(k);
+    else this.keys.delete(k);
   };
 
-  private onUp = (e: PointerEvent) => {
-    const g = this.grab;
-    if (!g || g.id !== e.pointerId) return;
-    this.grab = null;
-    this.dragPos = null;
-    const a = g.pts[0];
-    const b = g.pts[g.pts.length - 1];
-    const dt = Math.max(0.016, (b.t - a.t) / 1000);
-    const vx = (b.x - a.x) / dt;
-    const vy = (b.y - a.y) / dt;
-    if (vy > -0.8) return; // not a flick up: hook returns to hand
-    const curve = Math.abs(g.spinAcc) > Math.PI * 2;
-    // Map finger speed to how high the hook lands: a firm flick (~3-5 screen
-    // heights per second) reaches kite height; weak flicks fall short.
-    const p = -vy;
-    const yEnd = p < 2 ? 0.45 + (2 - p) * 0.15 : clamp(0.45 - (p - 2) * 0.0625, 0.02, 0.45);
-    const tvy = (yEnd - REST.y - 0.5 * G * FLIGHT_T * FLIGHT_T) / FLIGHT_T;
-    const tvx = clamp(vx * 0.5, -1.5, 1.5);
-    this.throwBall(tvx, tvy, curve);
-  };
-
-  private throwBall(vx: number, vy: number, curve: boolean) {
-    if (this.state !== 'aim') return;
-    const hook = this.cfg.takeHook();
-    if (!hook) {
-      this.say('Out of hooks! Visit a Kite Stop.');
-      return;
-    }
-    this.throws++;
-    this.dodgedThisThrow = false;
-    this.ball = { x: REST.x, y: REST.y, vx, vy, z: 0, spin: curve ? 18 : 4, curve, hook };
-    this.state = 'flying';
-    sfx.jump();
-    buzz(15, this.cfg.settings.vibration);
+  private say(msg: string, s = 2.2) {
+    this.message = msg;
+    this.messageT = s;
   }
 
   // ---------------------------------------------------------------- simulation
 
-  private ringScale() {
-    // 1 = big ring, 0 = smallest; loops every ~1.6 s.
-    return 1 - ((this.t * 0.62) % 1);
-  }
-
-  private kiteR() {
-    // Kite hit radius in screen heights.
-    return 0.075 + Math.min(0.03, this.cfg.wild.level * 0.0008);
-  }
-
-  private say(msg: string) {
-    this.message = msg;
-    this.messageT = 1.6;
+  private wind() {
+    return 0.04 + Math.sin(this.t * 0.31) * 0.05 + Math.sin(this.t * 1.7) * 0.012;
   }
 
   private update(dt: number) {
     this.t += dt;
     this.messageT = Math.max(0, this.messageT - dt);
-    this.spinFx = Math.max(0, this.spinFx - dt);
-    const k = this.kite;
-    const s = this.cfg.wild.species;
+    this.blockT = Math.max(0, this.blockT - dt);
+    const wx = this.wind();
+    this.flyMe(dt, wx);
+    this.swingHook(dt);
+    this.flyWild(dt);
+    this.stepRope(dt, wx);
 
-    // Wild kite flutters in a lazy figure-eight; agile species move more.
-    if (this.state !== 'capture' && this.state !== 'caught') {
-      const amp = 0.12 + s.agility * 0.12;
-      k.baseX = 0.5 + Math.sin(this.t * (0.5 + s.agility * 0.4)) * amp;
-      k.baseY = 0.32 + Math.sin(this.t * (0.9 + s.agility * 0.5)) * 0.06;
-      k.dodgeV *= Math.exp(-dt * 3);
-      k.dodge += k.dodgeV * dt;
-      k.dodge *= Math.exp(-dt * 0.8);
-      k.x = clamp(k.baseX + k.dodge, 0.15, 0.85);
-      k.y = k.baseY;
-      k.angle = Math.sin(this.t * 3) * 0.12 + k.dodgeV * 0.05;
-    }
-    if (this.state === 'fled') {
-      k.y -= dt * 0.6;
-      k.x += dt * 0.4;
-    }
-
-    const b = this.ball;
-    if (this.state === 'flying' && b) {
-      b.z += dt / FLIGHT_T;
-      b.x += b.vx * dt;
-      b.y += b.vy * dt;
-      b.vy += G * dt;
-      if (b.curve) b.vx += Math.sin(this.t * 10) * dt * 0.6;
-      // Gentle aim assist near the end of the flight so close throws count.
-      if (b.z > 0.6) b.x += (k.x - b.x) * Math.min(1, dt * 2.5);
-      // Agile kites sometimes dodge late.
-      if (!this.dodgedThisThrow && b.z > 0.45) {
-        this.dodgedThisThrow = true;
-        if (this.rng() < s.agility * 0.3) {
-          k.dodgeV = (this.rng() < 0.5 ? -1 : 1) * (1.2 + s.agility);
-        }
+    if (this.state === 'fly' && this.cfg.canCatch) {
+      this.flyLeft -= dt;
+      if (this.flyLeft <= 0) {
+        this.state = 'fled';
+        this.say(`The ${this.cfg.wild.species.name} drifted away…`, 3);
+        sfx.lose();
+        this.finish({ caught: false, throws: this.throws }, 2.2);
+      } else this.tryHook(dt);
+    } else if (this.state === 'reel' && this.reel) {
+      const out = stepReel(this.reel, this.rp, this.pull || this.keys.has(' ') || this.keys.has('j'), dt, this.rng);
+      const warn = this.reel.warn > 0;
+      const yank = this.reel.yank > 0;
+      if (warn && !this.lastWarn) {
+        sfx.click();
+        buzz(25, this.cfg.settings.vibration);
       }
-      if (b.z >= 1) this.resolveHit(b);
-    } else if (this.state === 'capture') {
-      this.updateCapture(dt);
+      if (yank && !this.lastYank) {
+        sfx.jump();
+        buzz([60, 30, 60], this.cfg.settings.vibration);
+        this.me.vx += (this.wild.x > this.me.x ? 1 : -1) * 0.5;
+        this.me.vy -= 0.35;
+      }
+      this.lastWarn = warn;
+      this.lastYank = yank;
+      if (this.reel.strain > 0.7 && Math.floor(this.t * 8) % 2 === 0) sfx.saw();
+      if (out === 'caught') this.landed();
+      else if (out === 'snapped') this.snapped();
+    } else if (this.state === 'landing') {
+      this.landT += dt;
+      const hand = this.handPos();
+      const k = Math.min(1, dt * 3);
+      this.wild.x += (hand.x - this.wild.x) * k;
+      this.wild.y += (hand.y - 0.12 - this.wild.y) * k;
+      this.wild.scale = Math.max(0.2, 1 - this.landT * 0.5);
+      if (this.landT > 1.3) {
+        this.state = 'caught';
+        this.wild.alpha = 0;
+        sfx.win();
+        buzz([40, 40, 120], this.cfg.settings.vibration);
+        this.finish({ caught: true, throws: this.throws }, 0.9);
+      }
+    } else if (this.state === 'fled' || this.state === 'gone') {
+      this.wild.y -= dt * 0.5;
+      this.wild.x += dt * 0.35;
+      this.wild.alpha = Math.max(0, this.wild.alpha - dt * 0.5);
     }
-
-    // Tail trails behind the kite.
-    this.tail.unshift({ x: k.x * this.W, y: k.y * this.H + this.H * 0.06 });
-    for (let i = 1; i < this.tail.length; i++) this.tail[i].y += this.H * 0.0018;
-    if (this.tail.length > 16) this.tail.length = 16;
 
     this.onHud({
       state: this.state,
       message: this.messageT > 0 ? this.message : '',
-      ring: this.ringScale(),
-      ringColor: this.ringColor(),
-      curveReady: !!this.grab && Math.abs(this.grab.spinAcc) > Math.PI * 2,
+      progress: this.reel?.progress ?? 0,
+      strain: this.reel?.strain ?? 0,
+      warn: (this.reel?.warn ?? 0) > 0,
+      yank: (this.reel?.yank ?? 0) > 0,
+      timeLeft: Math.max(0, this.flyLeft),
     });
   }
 
-  private resolveHit(b: Ball) {
-    const k = this.kite;
-    const aspect = this.W / this.H;
-    const dist = Math.hypot((b.x - k.x) * aspect, b.y - k.y);
-    const R = this.kiteR();
-    if (dist > R * 1.15) {
-      this.state = 'aim';
-      this.ball = null;
-      this.say(dist < R * 2 ? 'So close!' : 'Missed!');
-      return;
-    }
-    const ring = this.ringScale();
-    const ringR = R * (0.35 + ring * 0.9);
-    const q = throwQuality(ring, dist <= ringR);
-    const chance = catchChance(this.cfg.wild.species, this.cfg.wild.level, b.hook, q, b.curve);
-    const success = this.rng() < chance;
-    this.capture = { t: 0, wobbles: success ? 3 : Math.floor(this.rng() * 3), success, quality: q, curve: b.curve };
-    this.state = 'capture';
-    this.ball = { ...b, x: k.x, y: k.y + 0.02 };
-    const label = { none: '', nice: 'Nice!', great: 'Great!', excellent: 'Excellent!' }[q];
-    this.say([label, b.curve ? 'Curve!' : ''].filter(Boolean).join(' ') || 'Hooked!');
-    sfx.coin();
+  private handPos() {
+    return { x: this.A / 2, y: 1.06 };
   }
 
-  private updateCapture(dt: number) {
-    const c = this.capture;
-    c.t += dt;
-    const wobbleEnd = 0.6 + c.wobbles * 0.75;
-    if (c.t < wobbleEnd) return;
-    if (c.success) {
-      this.state = 'caught';
-      this.say('Gotcha! Kite caught!');
-      sfx.win();
-      buzz([30, 40, 80], this.cfg.settings.vibration);
-      this.finish(true, 1.6);
-      return;
-    }
-    // Broke free.
-    sfx.crash();
-    this.ball = null;
-    if (this.rng() < this.cfg.wild.species.fleeRate + this.throws * 0.03) {
-      this.state = 'fled';
-      this.say('Oh no! The kite flew away…');
-      this.finish(false, 1.8);
+  /** Your kite: steer it toward your finger (or with the stick / arrow keys). */
+  private flyMe(dt: number, wx: number) {
+    const m = this.me;
+    const sens = clamp(this.cfg.settings.sensitivity || 1, 0.5, 1.6);
+    const K = (...ks: string[]) => ks.some((k) => this.keys.has(k));
+    const sx = clamp(this.steer.x + (K('arrowright', 'd') ? 1 : 0) - (K('arrowleft', 'a') ? 1 : 0), -1, 1);
+    const sy = clamp(this.steer.y + (K('arrowup', 'w') ? 1 : 0) - (K('arrowdown', 's') ? 1 : 0), -1, 1);
+    let target = this.pointer;
+    const tip = this.cfg.hand?.state.tip;
+    if (!target && tip) target = { x: tip.u * this.A, y: tip.v };
+    const fast = this.state === 'fly' && this.pull ? 1.4 : 1;
+    let dvx: number;
+    let dvy: number;
+    if (target) {
+      // The kite flies to where you point (a little above the finger, so it isn't hidden).
+      dvx = clamp((target.x - m.x) * 4, -1, 1) * 0.9 * fast * sens;
+      dvy = clamp((target.y - 0.06 - m.y) * 4, -1, 1) * 0.9 * fast * sens;
     } else {
-      this.state = 'aim';
-      this.say('It broke free!');
+      dvx = sx * 0.8 * fast * sens;
+      dvy = -sy * 0.8 * fast * sens + 0.05; // a kite left alone sinks slowly
+    }
+    const k = Math.min(1, dt * 3.2);
+    m.vx += (dvx + wx * 0.6 - m.vx) * k;
+    m.vy += (dvy - m.vy) * k;
+    m.x += m.vx * dt;
+    m.y += m.vy * dt;
+    // The string: reeling in pulls your kite down towards your hand.
+    const hand = this.handPos();
+    const len = LINE_LEN * (this.reel ? 1 - 0.45 * this.reel.progress : this.state === 'landing' ? 0.5 : 1);
+    const dx = m.x - hand.x;
+    const dy = m.y - hand.y;
+    const d = Math.hypot(dx, dy);
+    if (d > len) {
+      m.x = hand.x + (dx / d) * len;
+      m.y = hand.y + (dy / d) * len;
+    }
+    m.x = clamp(m.x, 0.05, this.A - 0.05);
+    m.y = clamp(m.y, 0.08, 0.78);
+    m.angle = clamp(m.vx * 0.5, -0.6, 0.6) + Math.sin(this.t * 2.3) * 0.05;
+    this.meTail.unshift({ x: m.x, y: m.y + 0.06 });
+    for (let i = 1; i < this.meTail.length; i++) this.meTail[i].y += 0.0016;
+    if (this.meTail.length > 14) this.meTail.length = 14;
+  }
+
+  /** The hook swings on a short line under your kite. */
+  private swingHook(dt: number) {
+    const h = this.hook;
+    const top = { x: this.me.x, y: this.me.y + 0.045 };
+    if (this.reel || this.state === 'landing') {
+      // Hooked: the hook holds the end of the wild kite's string.
+      const end = this.rope[this.rope.length - 1];
+      h.px = h.x;
+      h.py = h.y;
+      h.x += (end.x - h.x) * 0.5;
+      h.y += (end.y - h.y) * 0.5;
+      return;
+    }
+    const vx = (h.x - h.px) * 0.985;
+    const vy = (h.y - h.py) * 0.985;
+    h.px = h.x;
+    h.py = h.y;
+    h.x += vx;
+    h.y += vy + 1.4 * dt * dt;
+    const dx = h.x - top.x;
+    const dy = h.y - top.y;
+    const d = Math.hypot(dx, dy) || 1;
+    h.x = top.x + (dx / d) * HOOK_LINE;
+    h.y = top.y + (dy / d) * HOOK_LINE;
+  }
+
+  private flyWild(dt: number) {
+    const w = this.wild;
+    const s = this.cfg.wild.species;
+    if (this.state === 'fly') {
+      // A lazy figure-eight; agile kites roam more and dodge your hook.
+      const amp = Math.min(0.14 + s.agility * 0.12, this.A * 0.3);
+      const bx = this.A * 0.55 + Math.sin(this.t * (0.45 + s.agility * 0.35)) * amp;
+      const by = 0.28 + Math.sin(this.t * (0.8 + s.agility * 0.45)) * 0.07;
+      if (this.cfg.canCatch) {
+        const dx = w.x - this.hook.x;
+        const dy = w.y + 0.12 - this.hook.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 0.2 && d > 0.001) {
+          const push = s.agility * 0.9 * (1 - d / 0.2);
+          w.dodgeX += (dx / d) * push * dt;
+          w.dodgeY += (dy / d) * push * dt * 0.5;
+        }
+      }
+      w.dodgeX *= Math.exp(-dt * 0.6);
+      w.dodgeY *= Math.exp(-dt * 0.6);
+      const tx = clamp(bx + w.dodgeX, 0.1, this.A - 0.1);
+      const ty = clamp(by + w.dodgeY, 0.1, 0.5);
+      w.vx = (tx - w.x) * 2;
+      w.vy = (ty - w.y) * 2;
+      w.x += w.vx * dt;
+      w.y += w.vy * dt;
+      w.angle = Math.sin(this.t * 3) * 0.12 + w.vx * 0.3;
+    } else if (this.state === 'reel' && this.reel) {
+      // Hooked: it thrashes at the end of the line, harder when it yanks.
+      const r = this.reel;
+      const thrash = r.yank > 0 ? 0.06 : r.warn > 0 ? 0.03 : 0.015;
+      const end = this.hook;
+      const tx = clamp(end.x + Math.sin(this.t * 5) * thrash * 2, 0.08, this.A - 0.08);
+      const ty = clamp(end.y - 0.3 + (r.yank > 0 ? -0.06 : 0) + Math.sin(this.t * 7) * thrash, 0.06, 0.6);
+      w.x += (tx - w.x) * Math.min(1, dt * 3);
+      w.y += (ty - w.y) * Math.min(1, dt * 3);
+      w.angle = Math.sin(this.t * (r.yank > 0 ? 14 : 6)) * (r.yank > 0 ? 0.45 : 0.2);
+    }
+    this.wildTail.unshift({ x: w.x, y: w.y + 0.06 });
+    for (let i = 1; i < this.wildTail.length; i++) this.wildTail[i].y += 0.0016;
+    if (this.wildTail.length > 16) this.wildTail.length = 16;
+  }
+
+  /** The wild kite's broken string trails below it like a rope. */
+  private stepRope(dt: number, wx: number) {
+    const r = this.rope;
+    r[0].x = this.wild.x;
+    r[0].y = this.wild.y + 0.05 * this.wild.scale;
+    for (let i = 1; i < r.length; i++) {
+      const q = r[i];
+      const vx = (q.x - q.px) * 0.97;
+      const vy = (q.y - q.py) * 0.97;
+      q.px = q.x;
+      q.py = q.y;
+      q.x += vx + wx * 20 * dt * dt;
+      q.y += vy + 0.6 * dt * dt;
+    }
+    const hooked = !!this.reel;
+    for (let it = 0; it < 4; it++) {
+      for (let i = 1; i < r.length; i++) {
+        const a = r[i - 1];
+        const b = r[i];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const diff = (d - ROPE_SEG) / d;
+        if (i === 1) {
+          b.x -= dx * diff;
+          b.y -= dy * diff;
+        } else {
+          a.x += dx * diff * 0.5;
+          a.y += dy * diff * 0.5;
+          b.x -= dx * diff * 0.5;
+          b.y -= dy * diff * 0.5;
+        }
+      }
+      if (hooked) {
+        // The end of the string is caught on your hook, which hangs from your kite.
+        const end = r[r.length - 1];
+        const top = { x: this.me.x, y: this.me.y + 0.045 };
+        const dx = end.x - top.x;
+        const dy = end.y - top.y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d > HOOK_LINE) {
+          end.x = top.x + (dx / d) * HOOK_LINE;
+          end.y = top.y + (dy / d) * HOOK_LINE;
+        }
+      }
     }
   }
 
-  private finish(caught: boolean, delay: number) {
-    if (this.ended) return;
-    this.ended = true;
-    window.setTimeout(() => this.onEnd({ caught, throws: this.throws, quality: this.capture.quality, curve: this.capture.curve }), delay * 1000);
+  private tryHook(dt: number) {
+    if (!hookTouches(this.hook, this.rope, hookReach(this.hookType))) {
+      this.touching = 0;
+      return;
+    }
+    this.touching += dt;
+    if (this.touching < 0.08 || this.blockT > 0) return;
+    const why = this.cfg.canHook?.();
+    if (why) {
+      this.say(why, 2.5);
+      this.blockT = 2.5;
+      return;
+    }
+    const h = this.cfg.takeHook();
+    if (!h) {
+      this.say('Out of hooks! Visit a Kite Stop 🎐', 3);
+      this.blockT = 3;
+      return;
+    }
+    this.usedHook = h;
+    this.throws++;
+    this.rp = reelParams(this.cfg.wild.species, this.cfg.wild.level, h);
+    this.reel = newReel(this.rp, this.rng);
+    this.state = 'reel';
+    // Hang the string's end on the hook.
+    const end = this.rope[this.rope.length - 1];
+    end.x = end.px = this.hook.x;
+    end.y = end.py = this.hook.y;
+    this.say('Hooked! Hold PULL to reel it in. Ease off when it flashes "!"', 3);
+    sfx.power();
+    buzz([30, 30, 80], this.cfg.settings.vibration);
   }
 
-  /** Player chose to run away. */
-  run() {
-    if (this.ended) return;
-    this.ended = true;
-    this.onEnd({ caught: false, throws: this.throws, quality: 'none', curve: false });
+  private landed() {
+    this.state = 'landing';
+    this.landT = 0;
+    this.say(`Reeling in the ${this.cfg.wild.species.name}!`, 2);
+    sfx.star();
   }
 
-  private ringColor() {
-    const r = this.cfg.wild.species.catchRate * (1 - Math.min(0.5, (this.cfg.wild.level - 1) * 0.012));
-    return r > 0.4 ? '#22c55e' : r > 0.25 ? '#facc15' : r > 0.12 ? '#f97316' : '#ef4444';
+  private snapped() {
+    this.reel = null;
+    this.lastWarn = this.lastYank = false;
+    sfx.cut();
+    buzz([120, 50, 40], this.cfg.settings.vibration);
+    const s = this.cfg.wild.species;
+    if (this.rng() < s.fleeRate * 0.6 + this.throws * 0.06) {
+      this.state = 'fled';
+      this.say(`Snap! The ${s.name} got away.`, 3);
+      this.finish({ caught: false, throws: this.throws }, 2.2);
+      return;
+    }
+    this.state = 'fly';
+    this.blockT = 1.2;
+    this.wild.dodgeY -= 0.12;
+    this.say('Snap! Your line broke. Hook it again, and ease off when it yanks.', 3);
+  }
+
+  private finish(r: EncounterResult, delay: number) {
+    if (this.ended) return;
+    this.ended = true;
+    window.setTimeout(() => this.onEnd(r), delay * 1000);
   }
 
   // ---------------------------------------------------------------- render
@@ -371,89 +551,92 @@ export class Encounter {
       drawSky2D(ctx, W, H, this.cfg.theme, this.bd, this.t, 0.1);
       drawGround2D(ctx, W, H, this.cfg.theme, this.bd);
     }
-    const k = this.kite;
+    const X = (x: number) => x * H;
     const s = this.cfg.wild.species;
-    const size = H * (0.07 + Math.min(0.025, this.cfg.wild.level * 0.0007));
-    const kx = k.x * W;
-    const ky = k.y * H;
+    const w = this.wild;
+    const size = H * (0.065 + Math.min(0.022, this.cfg.wild.level * 0.0006));
+    const lw = Math.max(1.2, H * 0.0016);
 
-    // Broken string drifting from the wild kite.
-    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-    ctx.lineWidth = Math.max(1, H * 0.0015);
+    // Wild kite: its trailing broken string first, then the kite.
+    if (w.alpha > 0) {
+      ctx.globalAlpha = w.alpha;
+      const warn = (this.reel?.warn ?? 0) > 0;
+      const yank = (this.reel?.yank ?? 0) > 0;
+      ctx.strokeStyle = yank ? 'rgba(255,90,90,0.95)' : 'rgba(255,255,255,0.75)';
+      ctx.lineWidth = lw * (this.reel ? 1.3 : 1);
+      ctx.beginPath();
+      this.rope.forEach((p, i) => (i ? ctx.lineTo(X(p.x), X(p.y)) : ctx.moveTo(X(p.x), X(p.y))));
+      ctx.stroke();
+      const tail = this.wildTail.map((p) => ({ x: X(p.x), y: X(p.y) }));
+      drawKite(ctx, X(w.x), X(w.y), size * w.scale, w.angle, s, tail, {
+        glow: warn || yank ? 'rgba(255,60,60,0.9)' : s.rarity === 'legendary' || s.rarity === 'epic' ? s.tail : undefined,
+        t: this.t,
+        flutter: 0.6,
+      });
+      if (warn || yank) {
+        ctx.fillStyle = yank ? '#ff3b3b' : '#ffd23b';
+        ctx.font = `900 ${Math.round(H * 0.05)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText('!', X(w.x), X(w.y) - size * 1.3);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Your string from your hand to your kite.
+    const hand = this.handPos();
+    const m = this.me;
+    const slack = this.reel ? 0.1 : 0.5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = lw;
     ctx.beginPath();
-    ctx.moveTo(kx, ky + size * 0.2);
-    ctx.quadraticCurveTo(kx + Math.sin(this.t) * H * 0.05, ky + H * 0.12, kx - H * 0.03, ky + H * 0.22);
+    ctx.moveTo(X(hand.x), X(hand.y));
+    ctx.quadraticCurveTo(X((hand.x + m.x) / 2 + 0.08 * slack), X((hand.y + m.y) / 2 + 0.1 * slack), X(m.x), X(m.y) + size * 0.2);
     ctx.stroke();
+    const meTail = this.meTail.map((p) => ({ x: X(p.x), y: X(p.y) }));
+    drawKite(ctx, X(m.x), X(m.y), size, m.angle, this.cfg.kite, meTail, { t: this.t, flutter: 0.4 });
 
-    const inCapture = this.state === 'capture' || this.state === 'caught';
-    if (!inCapture) {
-      drawKite(ctx, kx, ky, size, k.angle, s, this.tail, { glow: s.rarity === 'legendary' || s.rarity === 'epic' ? s.tail : undefined });
-      if (this.state === 'aim' || this.state === 'flying') {
-        // Target ring.
-        const R = this.kiteR() * H;
-        ctx.lineWidth = Math.max(2, H * 0.004);
-        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-        ctx.beginPath();
-        ctx.arc(kx, ky, R * 1.25, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.strokeStyle = this.ringColor();
-        ctx.beginPath();
-        ctx.arc(kx, ky, R * (0.35 + this.ringScale() * 0.9), 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    }
-    if (this.state === 'fled') {
-      drawKite(ctx, kx, ky, size, this.t * 3, s, [], { alpha: 0.7 });
+    // The hook on its short line (not in watch-only mode).
+    if (this.cfg.canCatch && this.state !== 'caught') {
+      const top = { x: m.x, y: m.y + 0.045 };
+      ctx.strokeStyle = 'rgba(30,30,30,0.85)';
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.moveTo(X(top.x), X(top.y));
+      ctx.lineTo(X(this.hook.x), X(this.hook.y));
+      ctx.stroke();
+      const near = this.state === 'fly' && hookTouches(this.hook, this.rope, hookReach(this.hookType) * 3);
+      this.drawHook(X(this.hook.x), X(this.hook.y), H * 0.022, Math.atan2(this.hook.x - top.x, this.hook.y - top.y), this.reel ? this.usedHook : this.hookType, near);
     }
 
-    // Hook ball.
-    let bx: number;
-    let by: number;
-    let scale = 1;
-    let rot = 0;
-    if (this.ball && (this.state === 'flying' || inCapture)) {
-      const b = this.ball;
-      bx = b.x * W;
-      by = b.y * H;
-      scale = this.state === 'flying' ? 1 / (1 + b.z * 1.6) : 0.45;
-      rot = this.t * b.spin;
-      if (this.state === 'capture') {
-        // Wobble.
-        const c = this.capture;
-        const phase = c.t - 0.6;
-        rot = phase > 0 ? Math.sin(phase * Math.PI * 2 / 0.75) * 0.5 : 0;
-        by = ky + H * 0.04;
-      }
-      if (this.state === 'caught') {
-        by = ky + H * 0.04;
-        rot = 0;
-        this.sparkle(bx, by);
-      }
-    } else if (this.state === 'aim') {
-      const p = this.dragPos ?? REST;
-      bx = p.x * W;
-      by = p.y * H;
-      rot = this.grab ? Math.abs(this.grab.spinAcc) * 2 : 0;
-    } else {
-      bx = -999;
-      by = -999;
-    }
-    if (bx > -900) this.drawHook(bx, by, H * 0.055 * scale, rot, this.ball?.hook ?? this.pendingHook);
+    if (this.state === 'landing' || this.state === 'caught') this.sparkle(X(w.x), X(w.y));
+    if (this.reel) this.drawMeters();
+  }
 
-    if (this.state === 'aim' && !this.grab && this.throws === 0) {
-      // Flick hint arrow.
-      const a = (Math.sin(this.t * 3) + 1) / 2;
-      ctx.fillStyle = `rgba(255,255,255,${0.4 + a * 0.4})`;
-      ctx.font = `800 ${Math.round(H * 0.03)}px system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillText('⬆ Flick up to throw', W / 2, H * (0.76 - a * 0.02));
-    }
+  private drawMeters() {
+    const { ctx, W, H } = this;
+    const r = this.reel!;
+    const bw = Math.min(W * 0.6, H * 0.42);
+    const bh = Math.max(8, H * 0.014);
+    const x = (W - bw) / 2 + bh * 2;
+    const y = H * 0.8;
+    const bar = (yy: number, v: number, col: string, label: string) => {
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(x, yy, bw, bh);
+      ctx.fillStyle = col;
+      ctx.fillRect(x, yy, bw * clamp(v, 0, 1), bh);
+      ctx.fillStyle = '#fff';
+      ctx.font = `800 ${Math.round(bh * 1.1)}px system-ui, sans-serif`;
+      ctx.textAlign = 'right';
+      ctx.fillText(label, x - 6, yy + bh * 0.95);
+    };
+    bar(y, r.progress, '#22c55e', 'Reel');
+    bar(y + bh * 1.8, r.strain, r.strain > 0.7 ? '#ef4444' : '#f59e0b', 'Strain');
   }
 
   private sparkle(x: number, y: number) {
     const { ctx, H } = this;
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + this.t * 2;
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + this.t * 2;
       const r = H * (0.05 + ((this.t * 0.5) % 0.05));
       ctx.fillStyle = '#ffe066';
       ctx.beginPath();
@@ -462,37 +645,54 @@ export class Encounter {
     }
   }
 
-  private drawHook(x: number, y: number, r: number, rot: number, hook: HookType) {
+  /** A metal hook (langar), coloured by type. */
+  private drawHook(x: number, y: number, r: number, rot: number, hook: HookType, glow: boolean) {
     const { ctx } = this;
-    const col = hook === 'gold' ? ['#fff3b0', '#f59e0b', '#92400e'] : hook === 'silver' ? ['#ffffff', '#cbd5e1', '#475569'] : ['#ffd1e8', '#ff2d95', '#7a0b45'];
+    const col = hook === 'gold' ? '#f5b70b' : hook === 'silver' ? '#e2e8f0' : '#ff2d95';
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(rot);
-    const g = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.1, 0, 0, r);
-    g.addColorStop(0, col[0]);
-    g.addColorStop(0.6, col[1]);
-    g.addColorStop(1, col[2]);
-    ctx.fillStyle = g;
+    ctx.rotate(-rot);
+    if (glow) {
+      ctx.shadowColor = col;
+      ctx.shadowBlur = r * 1.5;
+    }
+    ctx.strokeStyle = col;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = r * 0.32;
+    // Shank and two curved prongs.
     ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.moveTo(0, -r * 0.9);
+    ctx.lineTo(0, r * 0.4);
+    ctx.stroke();
+    for (const sd of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(0, r * 0.4);
+      ctx.quadraticCurveTo(sd * r * 0.9, r * 0.6, sd * r * 0.75, -r * 0.15);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#1f2937';
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.9, r * 0.22, 0, Math.PI * 2);
     ctx.fill();
-    // Spool band + hook.
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-    ctx.lineWidth = r * 0.14;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, r, r * 0.35, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.strokeStyle = '#1f2937';
-    ctx.lineWidth = r * 0.16;
-    ctx.beginPath();
-    ctx.arc(0, -r * 0.05, r * 0.35, Math.PI * 0.1, Math.PI * 1.2);
-    ctx.stroke();
     ctx.restore();
   }
 
-  /** Test hook. */
+  /** Test hook: screen positions (CSS px) of your kite, the hook, the wild kite and the middle of its string. */
   debug() {
     const r = this.canvas.getBoundingClientRect();
-    return { state: this.state, kite: { x: r.left + this.kite.x * r.width, y: r.top + this.kite.y * r.height }, ring: this.ringScale(), throws: this.throws };
+    const px = (p: { x: number; y: number }) => ({ x: r.left + p.x * r.height, y: r.top + p.y * r.height });
+    const mid = this.rope[Math.floor(this.rope.length * 0.6)];
+    return {
+      state: this.state,
+      hook: px(this.hook),
+      me: px(this.me),
+      string: px(mid),
+      kite: px(this.wild),
+      throws: this.throws,
+      progress: this.reel?.progress ?? 0,
+      strain: this.reel?.strain ?? 0,
+      warn: (this.reel?.warn ?? 0) > 0,
+      yank: (this.reel?.yank ?? 0) > 0,
+    };
   }
 }

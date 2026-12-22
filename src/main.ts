@@ -9,7 +9,9 @@ import { kitePreview } from './game/render';
 import { attachVideo, openCamera, stopStream } from './ar/camera';
 import { SceneAnalyzer } from './ar/scene';
 import { HandTracker } from './input/hand';
-import { buzz, sfx, setMusic, setSound } from './audio';
+import { RUMBLE, buzz, sfx, setMusic, setSound } from './audio';
+import { SpawnWatch, bearingName } from './world/alerts';
+import type { CatchBoard } from './net/catches';
 import { App as CapApp } from '@capacitor/app';
 import { CITIES, canCheckIn, distanceM, fetchNearbyParks, formatDistance, nearestCity, type City, type Zone } from './map/zones';
 import type { MapHandle } from './map/mapview';
@@ -21,7 +23,7 @@ import type { SkyMapView } from './world/skymapview';
 import { Room, isValidCode, normaliseCode, CODE_LENGTH } from './net/room';
 import { PROTOCOL_VERSION, type NetKite, type NetMsg, type NetPlayer } from './net/protocol';
 import type { NetLink } from './game/engine';
-import { Nearby, fuzz, newSessionId, relayTransport, type NearbyMsg, type NearbyPlayer } from './net/nearby';
+import { Nearby, cellsFor, fuzz, newSessionId, relayTransport, type NearbyMsg, type NearbyPlayer } from './net/nearby';
 import { FIREBASE_CONFIG } from './net/firebase-config';
 
 // ---------------------------------------------------------------- state
@@ -1541,6 +1543,19 @@ const WORLD = {
 
 (window as unknown as { __world: typeof WORLD }).__world = WORLD; // inspection hook for automated tests
 
+/** Shared wild-kite catches (net/catches.ts) and spawn alerts. */
+const CATCH = {
+  board: null as CatchBoard | null,
+  starting: false,
+  /** Wild kite ids someone has caught. */
+  taken: new Set<string>(),
+  watch: new SpawnWatch(),
+  /** The encounter in progress, if any. */
+  enc: null as Encounter | null,
+  encId: '',
+};
+(window as unknown as { __catch: typeof CATCH }).__catch = CATCH;
+
 const STOP_COOLDOWN_MS = 5 * 60 * 1000;
 const ARENA_COOLDOWN_MS = 60 * 60 * 1000;
 const ARENA_LOSS_COOLDOWN_MS = 5 * 60 * 1000;
@@ -1642,11 +1657,11 @@ function skyIntro() {
     <div class="stack center" style="padding-top:5vh">
       <div class="big-icon">🗺️</div>
       <h2>Explore the Sky Map</h2>
-      <p class="muted">Wild kites appear around you in the real world. Walk to them, then flick a hook with your fingertip to catch them. Collect hooks at <b>🎐 Kite Stops</b> and battle champions at <b>🏟️ Sky Arenas</b> in real parks and landmarks.</p>
+      <p class="muted">Wild kites pop up around you in the real world, and your phone buzzes when one appears. Walk to it, turn on AR, fly your kite and snag its string with your hook. Collect hooks at <b>🎐 Kite Stops</b> and battle champions at <b>🏟️ Sky Arenas</b> in real parks and landmarks.</p>
       <div class="safety" style="text-align:left"><span>⚠️</span><span>Be aware of your surroundings. Don't walk into roads, trespass, or play while driving or cycling. Stop walking before you look at the screen.</span></div>
       <button class="btn blue block" id="gps">📍 Use My Location</button>
       <button class="btn ghost block" id="virt">🕹️ Explore Virtually (no walking)</button>
-      <p class="muted small">Your location stays on this device and is never shown to other players.</p>
+      <p class="muted small">Your location stays on this device and is never shown to other players. To hide kites someone already caught, the app checks the ~2 km area around you for catches.</p>
     </div>`);
   $('#gps').addEventListener('click', () => {
     WORLD.walk = 'gps';
@@ -1758,7 +1773,7 @@ function setupDpad(root: HTMLElement) {
 function currentWild(): WildKite[] {
   if (!WORLD.pos || WORLD.tooFast) return [];
   const done = new Set(S.save.doneWild);
-  const list = wildKitesNear(WORLD.pos, Date.now(), trainerLevel(), 300).filter((w) => !done.has(w.id));
+  const list = wildKitesNear(WORLD.pos, Date.now(), trainerLevel(), 300).filter((w) => !done.has(w.id) && !CATCH.taken.has(w.id));
   if (S.save.tutorial === 'map') {
     // First visit: a guaranteed easy kite right next to the player.
     if (done.has(TUTORIAL_KITE_ID)) {
@@ -1831,6 +1846,8 @@ function placeState(p: Place): string {
 function refreshWorld() {
   const wild = currentWild();
   WORLD.wild = wild;
+  spawnAlerts(wild);
+  syncCatches();
   const places = currentPlaces();
   WORLD.view?.setWild(wild);
   WORLD.view?.setPlaces(places, placeState);
@@ -1868,9 +1885,133 @@ function tapWild(w: WildKite) {
     WORLD.view?.setFollow(true);
     return;
   }
+  if (CATCH.taken.has(w.id)) return toast('Another player already caught this kite');
   sfx.click();
-  void encounter(w);
+  // The tutorial kite is practice: it can be caught in 2D too.
+  if (S.mode !== 'ar' && w.id !== TUTORIAL_KITE_ID) return arNeededSheet(w);
+  void encounter(w, true);
 }
+
+/** Catching needs AR: offer to turn it on, or just watch the kite in 2D. */
+function arNeededSheet(w: WildKite) {
+  const ov = sheet(`
+    <img src="${speciesImg(w.species.id, 120)}" alt="" style="width:90px;height:126px;object-fit:contain;margin:0 auto" />
+    <h3>${S.save.dexSeen.includes(w.species.id) ? esc(w.species.name) : 'A wild kite'} · Lv.${w.level}</h3>
+    <p class="muted small">To catch a kite you fly your own kite in <b>AR</b> (camera on) and snag its string with the hook hanging under your kite. In 2D you can watch it but not hook it.</p>
+    <button class="btn blue block" id="ar-go">📷 Turn on AR and catch</button>
+    <button class="btn ghost block" id="watch">👀 Just watch in 2D</button>
+    <button class="btn ghost block" data-close>Not now</button>`);
+  $('#ar-go', ov).addEventListener('click', () => {
+    ov.remove();
+    S.mode = 'ar';
+    S.save.preferredMode = 'ar';
+    persist();
+    void encounter(w, true);
+  });
+  $('#watch', ov).addEventListener('click', () => {
+    ov.remove();
+    void encounter(w, false);
+  });
+}
+
+// ---------------------------------------------------------------- spawn alerts & shared catches
+
+const RARITY_RANK = { common: 0, uncommon: 1, rare: 2, epic: 3, legendary: 4 } as const;
+
+/** Buzz, chime and show a banner when a wild kite pops up nearby. */
+function spawnAlerts(wild: WildKite[]) {
+  if (!WORLD.pos) return;
+  const fresh = CATCH.watch.update(
+    wild.filter((w) => w.id !== TUTORIAL_KITE_ID),
+    Date.now(),
+  );
+  if (!fresh.length || document.hidden || CATCH.enc) return;
+  if (document.querySelector('.game')) return; // never interrupt a battle
+  const best = fresh.sort((a, b) => RARITY_RANK[b.species.rarity] - RARITY_RANK[a.species.rarity] || distTo(a) - distTo(b))[0];
+  kiteAlert(best, fresh.length);
+}
+
+let alertTimer = 0;
+function kiteAlert(w: WildKite, count: number) {
+  const r = RARITY_RANK[w.species.rarity];
+  sfx.spawn(r);
+  buzz(RUMBLE.spawn(r), S.save.settings.vibration);
+  document.getElementById('kalert')?.remove();
+  const d = Math.round(distTo(w));
+  const inRange = d <= rangeM();
+  const known = S.save.dexSeen.includes(w.species.id);
+  const el = document.createElement('button');
+  el.id = 'kalert';
+  el.className = `kalert r-${w.species.rarity}`;
+  el.innerHTML = `<img src="${speciesImg(w.species.id, 64)}" class="${known ? '' : 'sil'}" alt="" />
+    <span class="grow"><b>${r >= 2 ? '✨ ' : ''}A wild ${known ? esc(w.species.name) : w.species.rarity + ' kite'} appeared!</b><br/>
+    <small>${d} m ${bearingName(WORLD.pos!, w)} · ${inRange ? 'In range: tap to catch' : `Walk within ${Math.round(rangeM())} m to catch`}${count > 1 ? ` · +${count - 1} more` : ''}</small></span>`;
+  el.addEventListener('click', () => {
+    el.remove();
+    if (!WORLD.view) return skyMap();
+    if (inRange || distTo(w) <= rangeM()) tapWild(w);
+  });
+  app.appendChild(el);
+  clearTimeout(alertTimer);
+  alertTimer = window.setTimeout(() => el.remove(), 7000);
+}
+
+/** Connect to the shared catch board and watch the cells around the player. */
+function syncCatches() {
+  if (!WORLD.pos) return;
+  if (!CATCH.board) {
+    if (!CATCH.starting) void startCatches();
+    return;
+  }
+  CATCH.board.watch(cellsFor(WORLD.pos.lat, WORLD.pos.lng));
+}
+
+async function startCatches() {
+  const be = nearbyBackend();
+  if (!be || be.kind !== 'firebase') return;
+  CATCH.starting = true;
+  try {
+    const [{ fbConnect }, { firebaseCatches }] = await Promise.all([import('./net/fb'), import('./net/catches')]);
+    const board = await firebaseCatches(fbConnect(FIREBASE_CONFIG, be.emulator));
+    board.onChange = onCaughtElsewhere;
+    CATCH.board = board;
+    syncCatches();
+  } catch (e) {
+    console.warn('catches unavailable', e);
+    // Try again in a minute (offline, or blocked).
+    window.setTimeout(() => (CATCH.starting = false), 60_000);
+    return;
+  }
+  CATCH.starting = false;
+}
+
+function onCaughtElsewhere(ids: Set<string>) {
+  const visible = new Map(WORLD.wild.map((w) => [w.id, w]));
+  let goneNear: WildKite | null = null;
+  for (const id of ids) {
+    if (CATCH.taken.has(id)) continue;
+    CATCH.taken.add(id);
+    const w = visible.get(id);
+    if (w && !S.save.doneWild.includes(id) && distTo(w) <= 300) goneNear = w;
+    if (CATCH.enc && CATCH.encId === id) CATCH.enc.gone('Another player caught it first!');
+  }
+  if (goneNear && !CATCH.enc) {
+    sfx.gone();
+    toast(`The ${S.save.dexSeen.includes(goneNear.species.id) ? goneNear.species.name : 'wild kite'} ${Math.round(distTo(goneNear))} m away was caught by another player`, 2800);
+  }
+  if (WORLD.view) {
+    WORLD.wild = currentWild();
+    WORLD.view.setWild(WORLD.wild);
+  }
+}
+
+// Keep alerting while the app is open on other screens (home, collection...).
+window.setInterval(() => {
+  if (WORLD.view || !WORLD.pos || !WORLD.lastFix && WORLD.walk === 'gps') return;
+  if (WORLD.walk === 'gps' && Date.now() - (WORLD.lastFix?.t ?? 0) > 5 * 60_000) return;
+  WORLD.wild = currentWild();
+  spawnAlerts(WORLD.wild);
+}, 5000);
 
 // ---------------------------------------------------------------- catch encounter
 
@@ -1878,7 +2019,7 @@ function hookCount(h: HookType) {
   return S.save.items[h];
 }
 
-async function encounter(w: WildKite) {
+async function encounter(w: WildKite, wantCatch: boolean) {
   if (!S.save.dexSeen.includes(w.species.id)) {
     S.save.dexSeen.push(w.species.id);
     persist();
@@ -1888,10 +2029,12 @@ async function encounter(w: WildKite) {
       S.stream = await openCamera('environment');
       S.video = await attachVideo(S.stream);
     } catch {
-      toast('Camera unavailable: catching in 2D', 2500);
+      toast('Camera unavailable: you can watch in 2D, but catching needs AR', 3200);
       S.mode = '2d';
     }
   }
+  // Catching happens in AR only; in 2D the kite can be watched.
+  const canCatch = wantCatch && ((S.mode === 'ar' && !!S.video) || w.id === TUTORIAL_KITE_ID);
   const sp = w.species;
   const root = show(
     `<div class="game">
@@ -1906,10 +2049,17 @@ async function encounter(w: WildKite) {
           <button class="help-btn" data-help="catch" aria-label="How to catch">?</button>
         </div>
         <div class="enc-msg hidden" id="msg"></div>
-        <div class="enc-hooks" id="hooks">
+        ${
+          canCatch
+            ? `<div class="enc-hooks" id="hooks">
           ${(Object.keys(HOOKS) as HookType[]).map((h) => `<button class="power" data-hook="${h}"><b>${HOOKS[h].icon}</b>${HOOKS[h].name.split(' ')[0]} <span>x${hookCount(h)}</span></button>`).join('')}
         </div>
-        <div class="hint" style="bottom:calc(110px + var(--safe-bot))" id="hint">👆 Flick the hook up at the kite. Throw inside the coloured ring for a bonus. Spin the hook in a circle first for a curve!</div>
+        <button class="enc-pull" id="pull" aria-label="Pull the string">🪢<b>PULL</b></button>
+        <div class="enc-time small" id="etime"></div>
+        <div class="hint enc-hint" style="bottom:calc(120px + var(--safe-bot))" id="hint">👆 Drag on the sky to fly your kite. Swing the 🪝 hook under it into the wild kite's string, then hold <b>PULL</b> to reel it in. When it flashes <b>!</b> ease off.</div>`
+            : `<button class="btn blue enc-ar" id="go-ar">📷 Turn on AR to catch</button>
+        <div class="hint enc-hint" style="bottom:calc(120px + var(--safe-bot))" id="hint">👀 Watching only. Drag on the sky to fly beside it. Catching needs AR.</div>`
+        }
       </div>
     </div>`,
     { raw: true, keepCamera: true },
@@ -1928,6 +2078,15 @@ async function encounter(w: WildKite) {
   const hour = new Date().getHours();
   const enc = new Encounter(canvas, {
     wild: w,
+    kite: kiteDefFor(S.save.selectedKite),
+    canCatch,
+    canHook: () => {
+      if (CATCH.taken.has(w.id)) return 'Another player already caught it';
+      if (WORLD.tooFast) return "You're moving too fast";
+      // Stay within range while you catch (GPS can drift a little).
+      if (WORLD.walk === 'gps' && distTo(w) > rangeM() * 1.25) return `Too far: get within ${Math.round(rangeM())} m to hook it`;
+      return null;
+    },
     mode: S.mode === 'ar' && S.video ? 'ar' : '2d',
     video: S.mode === 'ar' ? S.video : null,
     settings: S.save.settings,
@@ -1947,7 +2106,36 @@ async function encounter(w: WildKite) {
     },
   });
   (window as unknown as { __enc: Encounter }).__enc = enc;
-  S.cleanup.push(() => enc.destroy());
+  CATCH.enc = enc;
+  CATCH.encId = w.id;
+  S.cleanup.push(() => {
+    enc.destroy();
+    if (CATCH.enc === enc) CATCH.enc = null;
+  });
+  const pull = document.getElementById('pull');
+  if (pull) {
+    const on = (e: Event) => {
+      e.preventDefault();
+      enc.hold(true);
+      pull.classList.add('on');
+    };
+    const off = () => {
+      enc.hold(false);
+      pull.classList.remove('on');
+    };
+    pull.addEventListener('pointerdown', on);
+    pull.addEventListener('pointerup', off);
+    pull.addEventListener('pointercancel', off);
+    pull.addEventListener('pointerleave', off);
+  }
+  document.getElementById('go-ar')?.addEventListener('click', () => {
+    S.mode = 'ar';
+    S.save.preferredMode = 'ar';
+    persist();
+    enc.destroy();
+    void encounter(w, true);
+  });
+  const etime = document.getElementById('etime');
   const renderHooks = () => {
     $$('[data-hook]', root).forEach((b) => {
       const h = b.dataset.hook as HookType;
@@ -1973,11 +2161,30 @@ async function encounter(w: WildKite) {
   enc.onHud = (h) => {
     msg.classList.toggle('hidden', !h.message);
     if (h.message && msg.textContent !== h.message) msg.textContent = h.message;
+    pull?.classList.toggle('warn', h.warn || h.yank);
+    if (etime) etime.textContent = h.state === 'fly' ? `⏳ ${Math.ceil(h.timeLeft)}s` : '';
   };
   $('#run', root).addEventListener('click', () => enc.run());
-  enc.onEnd = (r) => {
+  enc.onEnd = async (r) => {
+    CATCH.enc = null;
+    if (r.gone) {
+      markWildDone(w.id);
+      return home();
+    }
+    if (!canCatch) return home();
     markWildDone(w.id);
-    if (r.caught) return caughtScreen(w, r.throws);
+    if (r.caught) {
+      // First catch wins: claim it so it disappears for everyone nearby.
+      // Virtual explore is for practice: its catches stay on this phone.
+      if (CATCH.board && WORLD.walk === 'gps' && w.id !== TUTORIAL_KITE_ID) {
+        const res = await CATCH.board.claim(w);
+        if (res === 'taken') {
+          toast('So close! Another player landed it a moment before you', 3500);
+          return home();
+        }
+      }
+      return caughtScreen(w, r.throws);
+    }
     if (r.throws > 0 && hookCount('hook') + hookCount('silver') + hookCount('gold') === 0) toast('Out of hooks: visit a Kite Stop 🎐', 3000);
     home();
   };
@@ -2024,7 +2231,7 @@ function caughtScreen(w: WildKite, throws: number) {
       <h2>${esc(sp.name)}</h2>
       <div><span class="rar" style="background:${RARITY_COLOR[sp.rarity]}">${sp.rarity}</span> &nbsp;Lv.${w.level} · ⚡ ${skyPower(sp, w.level)} SP</div>
       ${isNew ? '<div class="card">📖 New Kite Dex entry! +500 XP</div>' : ''}
-      ${throws === 1 ? '<div class="small muted">First-throw bonus +50 XP</div>' : ''}
+      ${throws === 1 ? '<div class="small muted">First-hook bonus +50 XP</div>' : ''}
       <div class="rewards"><div><b>⭐</b>+${xp} XP</div><div><b>🪙</b>+${coins}</div><div><b>📍</b>${esc(kite.place)}</div></div>
       <p class="muted small">${esc(sp.blurb)}</p>
       <button class="btn block" id="map">Back to Sky Map</button>
@@ -2214,7 +2421,7 @@ function dexScreen(tab: 'mine' | 'dex') {
             return `<button class="kcell ${sel ? 'sel' : ''}" data-uid="${c.uid}"><span class="pw">⚡${skyPower(sp, c.level)}</span><img src="${speciesImg(sp.id, 80)}" alt="" /><b>${esc(sp.name)}</b><span class="small muted">Lv.${c.level}${sel ? ' · ⚔️' : ''}</span></button>`;
           })
           .join('')}</div>`
-      : '<div class="card center stack"><p>No kites yet!</p><p class="muted small">Go to the Sky Map, walk up to a wild kite and flick a hook at it.</p></div>';
+      : '<div class="card center stack"><p>No kites yet!</p><p class="muted small">Go to the Sky Map, walk up to a wild kite, turn on AR and snag it with your hook.</p></div>';
     $$('[data-uid]', body).forEach((b) => b.addEventListener('click', () => kiteDetail(s.collection.find((c) => c.uid === b.dataset.uid)!)));
   } else {
     body.innerHTML = `<div class="kgrid">${SPECIES.map((sp, i) => {
@@ -2367,10 +2574,12 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
     icon: '🪝',
     title: 'Catching kites',
     lines: [
-      '👆 Flick your finger up to throw a hook at the kite.',
-      '🎯 Throw when the shrinking ring is small for a better chance.',
-      '🌀 Circle your finger on the hook before throwing for a curve bonus.',
-      '⚪ Silver and 🟡 Golden hooks catch more easily. Get hooks at Kite Stops.',
+      '📷 Catching needs <b>AR</b> (camera on). In 2D you can see wild kites on the map and watch them, but not hook them.',
+      '📍 Get within range (the circle around you on the map). Kites further away show on the map but can\'t be caught yet.',
+      '👆 Drag on the sky to fly <b>your</b> kite. A 🪝 hook swings under it: steer it into the wild kite\'s trailing string to snag it. Each snag uses one hook.',
+      '🪢 Hold <b>PULL</b> to reel it in. When it flashes <b>!</b> it\'s about to yank: let go until the yank passes, or the strain snaps your line.',
+      '⚪ Silver and 🟡 Golden hooks grab from further away, reel faster and hold harder. Get hooks at Kite Stops.',
+      '📳 Your phone buzzes and chimes when a wild kite appears nearby. Everyone close by sees the same kites, and once someone catches one it\'s gone for everybody.',
     ],
   },
   battle: {

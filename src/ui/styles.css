@@ -559,3 +559,28 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
 .hud .windfx { padding: 2px 10px; font-size: 11px; background: rgba(10, 8, 40, 0.35); }
 .hud .banner, .hud.duel .banner { top: calc(var(--band, 70px) + 28px); font-size: 13px; padding: 4px 12px; opacity: 0.92; }
 .hud .hint, .hud.duel .hint { font-size: 12px; padding: 6px 10px; background: rgba(15, 10, 60, 0.55); }
+
+/* ---- Hook catching (encounter) ---- */
+.enc-msg { top: 17%; font-size: 15px; font-style: normal; white-space: normal; text-align: center; max-width: min(86vw, 420px); padding: 8px 14px; background: linear-gradient(90deg, rgba(123, 47, 247, 0.85), rgba(255, 45, 149, 0.85)); }
+.enc-pull { position: absolute; right: 14px; bottom: calc(18px + var(--safe-bot)); width: 92px; height: 92px; border-radius: 50%; border: 3px solid rgba(255, 255, 255, 0.85); background: radial-gradient(circle at 35% 30%, #4ade80, #15803d); color: #fff; font-size: 26px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); touch-action: none; user-select: none; -webkit-user-select: none; }
+.enc-pull b { font-size: 13px; letter-spacing: 1px; }
+.enc-pull.on { transform: scale(0.93); filter: brightness(1.15); }
+.enc-pull.warn { background: radial-gradient(circle at 35% 30%, #fca5a5, #dc2626); animation: pullwarn 0.25s infinite alternate; }
+@keyframes pullwarn { to { transform: scale(1.06); } }
+.enc-time { position: absolute; right: 16px; top: calc(70px + var(--safe-top, 0px)); padding: 3px 9px; border-radius: 10px; background: rgba(0, 0, 0, 0.3); font-weight: 800; }
+.enc-time:empty { display: none; }
+.enc-ar { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(24px + var(--safe-bot)); }
+
+/* ---- "A wild kite appeared!" banner ---- */
+.kalert { position: fixed; z-index: 60; left: 50%; top: calc(10px + var(--safe-top, 0px)); transform: translateX(-50%); width: min(94vw, 440px); display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 12px; border: 2px solid rgba(255, 255, 255, 0.7); border-radius: 16px; color: #fff; background: linear-gradient(100deg, #0ea5e9, #6366f1); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); animation: kalert-in 0.45s cubic-bezier(0.2, 1.4, 0.4, 1); }
+.kalert img { width: 44px; height: 56px; object-fit: contain; flex: none; animation: kalert-bob 1s ease-in-out infinite alternate; }
+.kalert img.sil { filter: brightness(0) drop-shadow(0 0 4px #fff); }
+.kalert b { font-size: 15px; }
+.kalert small { opacity: 0.9; }
+.kalert.r-rare { background: linear-gradient(100deg, #2563eb, #9333ea); }
+.kalert.r-epic { background: linear-gradient(100deg, #9333ea, #db2777); }
+.kalert.r-legendary { background: linear-gradient(100deg, #f59e0b, #db2777, #7c3aed); background-size: 200% 100%; animation: kalert-in 0.45s cubic-bezier(0.2, 1.4, 0.4, 1), kalert-shine 1.6s linear infinite; }
+@keyframes kalert-in { from { transform: translate(-50%, -140%); } to { transform: translate(-50%, 0); } }
+@keyframes kalert-bob { to { transform: translateY(-4px) rotate(4deg); } }
+@keyframes kalert-shine { to { background-position: 200% 0; } }
+.hud .hint.enc-hint { top: auto; }
