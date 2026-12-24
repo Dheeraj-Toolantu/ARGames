@@ -134,7 +134,7 @@ export const GROUND_Y = 0.05;
 export const CEILING_Y = 0.93;
 
 /** Air fuel costs. A full tank lasts about 55 s of calm flying. */
-export const FUEL = { idle: 1 / 55, pull: 1 / 9, tug: 0.04, dive: 0.06, relaunch: 0.35 };
+export const FUEL = { idle: 1 / 90, pull: 1 / 15, tug: 0.025, dive: 0.04, relaunch: 0.4 };
 
 export function newKite(anchor: { x: number; y: number }, lineLen = 1.2): KiteBody {
   return {
@@ -307,11 +307,11 @@ function metresPerUnit(b: KiteBody, anchor: { x: number; y: number }, ceiling: n
 
 /**
  * Shortest and longest fighting line on the reel (screen units; ×30 = metres):
- * kites fight 60 to 90 m out. After a launch the line is shorter while it pays
+ * kites fight 60 to 100 m out, as long as the simulator's line. After a launch the line is shorter while it pays
  * out up to the reel's length.
  */
 export const LINE_MIN = 2.0;
-export const LINE_MAX = 3.0;
+export const LINE_MAX = 100 / 30;
 /** The normal battle line: 80 m. */
 export const LINE_BATTLE = 80 / 30;
 /** The normal battle line (35 m). */

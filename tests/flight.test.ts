@@ -29,7 +29,7 @@ describe('realistic flight', () => {
     pull.boost = true;
     run(b, pull, 120);
     expect(a.fuel).toBeCloseTo(1 - 2 * FUEL.idle, 2);
-    expect(b.fuel).toBeLessThan(a.fuel - 0.15);
+    expect(b.fuel).toBeLessThan(a.fuel - 0.1);
   });
 
   it('sinks without air fuel and recovers after refuelling', () => {

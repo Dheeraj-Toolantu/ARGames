@@ -133,9 +133,9 @@ describe('the reel: line length and a kite flying far away', () => {
     expect(farScale(0.7)).toBeGreaterThan(farScale(1.15));
     expect(skyFill(0.7)).toBeLessThan(skyFill(1.15));
     expect(skyFill(LINE_MAX)).toBeLessThanOrEqual(1);
-    // Battle kites fight 60 to 90 m out, on an 80 m line.
+    // Battle kites fight 60 to 100 m out, on an 80 m line.
     expect(Math.round(LINE_MIN * 30)).toBe(60);
-    expect(Math.round(LINE_MAX * 30)).toBe(90);
+    expect(Math.round(LINE_MAX * 30)).toBe(100);
     expect(Math.round(LINE_BATTLE * 30)).toBe(80);
   });
 
@@ -173,7 +173,7 @@ describe('the reel: line length and a kite flying far away', () => {
   });
 
   it('winding in shortens the line quickly and brings the kite close', () => {
-    const k = newKite(anchor, LINE_MAX);
+    const k = newKite(anchor, LINE_BATTLE);
     for (let i = 0; i < 4 / DT; i++) step(k);
     k.baseLen = LINE_MIN;
     for (let i = 0; i < 3 / DT; i++) step(k);

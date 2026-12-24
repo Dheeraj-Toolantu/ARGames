@@ -900,3 +900,89 @@ export function kitePreview(def: KiteDef, size = 120): string {
   drawKite(ctx, size / 2, size * 0.42, size * 0.38, 0, def, tail, { glow: 'rgba(255,255,255,0.5)' });
   return c.toDataURL();
 }
+
+/**
+ * A battle kite string that behaves like the simulator's line: a light rope of
+ * points pulled down by its weight and along by the wind, held by distance
+ * constraints that only pull (a slack line curves and sags, a tight one runs
+ * straight). Worked in screen pixels between the flyer's hand and the kite.
+ */
+export class ScreenRope {
+  private x: number[] = [];
+  private y: number[] = [];
+  private px: number[] = [];
+  private py: number[] = [];
+  private lastT = -1;
+  constructor(private n = 22) {}
+
+  private reset(ax: number, ay: number, kx: number, ky: number) {
+    this.x = []; this.y = []; this.px = []; this.py = [];
+    for (let i = 0; i <= this.n; i++) {
+      const u = i / this.n;
+      const X = ax + (kx - ax) * u;
+      const Y = ay + (ky - ay) * u;
+      this.x.push(X); this.y.push(Y); this.px.push(X); this.py.push(Y);
+    }
+  }
+
+  /**
+   * Move the rope on to time `t` (s). `tension` 0..1, `slack` when line is given,
+   * `windX` -1..1 across the screen, `H` the screen height (sets gravity's scale).
+   */
+  step(t: number, ax: number, ay: number, kx: number, ky: number, tension: number, slack: boolean, windX: number, H: number) {
+    const d = Math.hypot(kx - ax, ky - ay);
+    const n = this.n;
+    if (!this.x.length || this.lastT < 0 || t < this.lastT || Math.hypot(this.x[n] - kx, this.y[n] - ky) > H * 0.25 || Math.hypot(this.x[0] - ax, this.y[0] - ay) > H * 0.25) this.reset(ax, ay, kx, ky);
+    const dt = Math.min(1 / 20, Math.max(0, t - (this.lastT < 0 ? t : this.lastT)));
+    this.lastT = t;
+    // Paid-out line beyond the straight distance: a tight line is nearly
+    // straight (only its weight bows it), a slack one hangs in a deep curve.
+    const T = Math.max(0, Math.min(1, tension));
+    const extra = slack ? 0.2 + 0.1 * (1 - T) : 0.006 + 0.07 * (1 - T) * (1 - T);
+    const seg = (d * (1 + extra)) / n;
+    if (dt > 0) {
+      const g = H * 0.9 * dt * dt;
+      const wind = windX * H * 0.35 * dt * dt * (slack ? 1.6 : 0.6);
+      for (let i = 1; i < n; i++) {
+        const vx = (this.x[i] - this.px[i]) * 0.97;
+        const vy = (this.y[i] - this.py[i]) * 0.97;
+        this.px[i] = this.x[i];
+        this.py[i] = this.y[i];
+        this.x[i] += vx + wind;
+        this.y[i] += vy + g;
+      }
+    }
+    this.x[0] = ax; this.y[0] = ay; this.x[n] = kx; this.y[n] = ky;
+    for (let it = 0; it < 8; it++) {
+      for (let i = 0; i < n; i++) {
+        const dx = this.x[i + 1] - this.x[i];
+        const dy = this.y[i + 1] - this.y[i];
+        const L = Math.hypot(dx, dy);
+        if (L <= seg || L < 1e-6) continue; // pull only
+        const k = (L - seg) / L;
+        const wa = i === 0 ? 0 : i + 1 === n ? 1 : 0.5;
+        const wb = i + 1 === n ? 0 : i === 0 ? 1 : 0.5;
+        this.x[i] += dx * k * wa; this.y[i] += dy * k * wa;
+        this.x[i + 1] -= dx * k * wb; this.y[i + 1] -= dy * k * wb;
+      }
+    }
+  }
+
+  draw(ctx: CanvasRenderingContext2D, color: string, width: number, glow?: string) {
+    if (this.x.length < 2) return;
+    ctx.save();
+    if (glow) {
+      ctx.shadowColor = glow;
+      ctx.shadowBlur = width * 6;
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(this.x[0], this.y[0]);
+    for (let i = 1; i < this.x.length; i++) ctx.lineTo(this.x[i], this.y[i]);
+    ctx.stroke();
+    ctx.restore();
+  }
+}

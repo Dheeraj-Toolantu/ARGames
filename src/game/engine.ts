@@ -12,7 +12,7 @@ import { KiteTail } from './tail';
 import { drawFlyer, lookFor, type FlyerLook } from './flyer';
 import { cleanCutReady, conditionOf, duelTick, isStyle, newFighter, sawRate, segmentIntersection, STYLES, TENSION_LOW, tensionZone, type Condition, type DuelEvent, type Fighter, type Pt, type Style, type TensionZone } from './duel';
 import type { NetMsg } from '../net/protocol';
-import { drawGround2D, drawItem, drawKite, drawSky2D, drawString, makeBackdrop, type Backdrop, type ItemType } from './render';
+import { drawGround2D, drawItem, drawKite, drawSky2D, makeBackdrop, ScreenRope, type Backdrop, type ItemType } from './render';
 
 export interface GameConfig {
   level: LevelDef;
@@ -546,6 +546,9 @@ export class Game {
   private readyFor = 0;
   /** Both kites are out 60 m or more, so the strings can fight. */
   private fightReady = false;
+  /** The strings, drawn as ropes like the simulator's line. */
+  private pRope = new ScreenRope();
+  private bRope = new ScreenRope();
   private botReadyFor = 0;
   private launchQueued = false;
   /** A steady 0..1 from the seed (the rival's launch delay). */
@@ -1989,12 +1992,8 @@ export class Game {
       // In 2D the string starts at the flyer's raised hand.
       const hand = !ar && this.pHand ? this.pHand : { x: this.sxRel(this.player.x, pa.x), y: this.sy(pa.y) };
       const striking = this.pf.strike > 0;
-      drawString(ctx, hand.x, hand.y, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2 * farRel(this.player.lineLen), this.player.tension, this.astraOn > 0 || striking ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.2, H * 0.0015) * (this.astraOn > 0 || striking ? 1.6 : 1), {
-        slack: this.player.slack,
-        windX: this.windNow.x,
-        far: this.player.lineLen,
-        glow: this.astraOn > 0 || striking ? '#ff7b00' : undefined,
-      });
+      this.pRope.step(this.t, hand.x, hand.y, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2 * farRel(this.player.lineLen), this.player.tension, this.player.slack || this.player.crashed > 0, this.windNow.x, H);
+      this.pRope.draw(ctx, this.astraOn > 0 || striking ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.2, H * 0.0015) * (this.astraOn > 0 || striking ? 1.6 : 1), this.astraOn > 0 || striking ? '#ff7b00' : undefined);
     }
     if (this.bot) {
       const ba = this.botAnchor();
@@ -2002,12 +2001,8 @@ export class Game {
       // A rival's strike winding up shows as a glowing, thicker string: your cue to quick-turn.
       const theyStrike = (this.bf?.strike ?? 0) > 0;
       const bh = !ar && this.bHand ? this.bHand : { x: this.sxRel(this.bot.x, ba.x), y: this.sy(ba.y) };
-      drawString(ctx, bh.x, bh.y, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2 * farRel(this.bot.lineLen), this.bot.tension, theyStrike ? 'rgba(255,60,60,1)' : 'rgba(255,90,90,0.95)', Math.max(1.2, H * 0.0015) * (theyStrike ? 2 : 1), {
-        slack: bs,
-        windX: this.windNow.x,
-        far: this.bot.lineLen,
-        glow: theyStrike ? '#ff2020' : undefined,
-      });
+      this.bRope.step(this.t, bh.x, bh.y, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2 * farRel(this.bot.lineLen), this.bot.tension, bs || this.bot.crashed > 0, this.windNow.x, H);
+      this.bRope.draw(ctx, theyStrike ? 'rgba(255,60,60,1)' : 'rgba(255,90,90,0.95)', Math.max(1.2, H * 0.0015) * (theyStrike ? 2 : 1), theyStrike ? '#ff2020' : undefined);
     }
     // Kites
     for (const f of this.free) {
