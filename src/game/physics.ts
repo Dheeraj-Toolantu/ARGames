@@ -68,6 +68,12 @@ export interface KiteBody {
   tugT: number;
   /** Metres per screen unit the kite was last placed with (0 = not yet). */
   uk?: number;
+  /**
+   * Waiting to be launched, like the simulator: a helper holds the kite up
+   * downwind, low over the ground, until LAUNCH. (Counts as down: crashed is
+   * held just above 0, so it can't fight or be cut.)
+   */
+  ready?: boolean;
 }
 
 export interface Control {
@@ -157,6 +163,53 @@ export function newKite(anchor: { x: number; y: number }, lineLen = 1.2): KiteBo
     age: 0,
     tension: 0.5,
   };
+}
+
+/** How high the helper holds the kite over the ground before launch (screen units, ≈ 2.4 m). */
+export const LAUNCH_H = 0.08;
+/** Line let out for the launch (the helper walks it out downwind), screen units. */
+export const LAUNCH_LEN = 0.9;
+
+/**
+ * The helper holds the kite downwind of you, low over the ground, on a short
+ * line, ready for LAUNCH (as in the simulator). The line on the reel is kept.
+ */
+export function holdForLaunch(b: KiteBody, anchor: { x: number; y: number }, bounds: { ground: number; ceiling: number } = { ground: GROUND_Y, ceiling: CEILING_Y }) {
+  b.ready = true;
+  b.crashed = 0.01;
+  b.lineLen = Math.min(b.baseLen, LAUNCH_LEN);
+  b.uk = metresPerUnit(b, anchor, bounds.ceiling);
+  b.x = anchor.x;
+  b.y = Math.max(anchor.y, bounds.ground) + LAUNCH_H;
+  onSphere(b, anchor, UNIT_M / b.uk);
+  b.vx = b.vy = b.vz = 0;
+  b.heading = 0;
+  b.psiDot = 0;
+  b.angle = 0;
+  b.taut = 1;
+  b.lineN = 0;
+  b.tension = 0.3;
+  b.slack = false;
+  b.pulling = false;
+  b.diving = 0;
+  b.tugT = 0;
+}
+
+/**
+ * LAUNCH: the helper tosses the kite up as they let go (as in the simulator);
+ * from then on it is flown by the wind, the line and gravity alone, and the line
+ * runs out to the length on the reel. Returns false if it wasn't waiting.
+ */
+export function launchKite(b: KiteBody): boolean {
+  if (!b.ready) return false;
+  const Uk = b.uk || UNIT_M;
+  b.ready = false;
+  b.crashed = 0;
+  b.vx = 0;
+  b.vy = 3.2 / Uk;
+  b.vz = -0.4 / Uk;
+  b.taut = 1;
+  return true;
 }
 
 export const emptyControl = (): Control => ({ target: null, steerX: 0, steerY: 0, jump: false, boost: false, dheel: false, dive: false });
@@ -301,25 +354,25 @@ export function stepKite(
   b.sinceJump += dt;
   b.tugT = Math.max(0, (b.tugT ?? 0) - dt);
 
+  if (b.ready) {
+    // Held up by the helper: it waits on the short launch line, nodding in the wind.
+    b.age += dt;
+    b.crashed = 0.01;
+    const Uk = b.uk || metresPerUnit(b, anchor, bounds.ceiling);
+    b.x = anchor.x;
+    b.y = Math.max(anchor.y, bounds.ground) + LAUNCH_H + 0.004 * Math.sin(b.age * 3.1);
+    onSphere(b, anchor, UNIT_M / Uk);
+    b.angle = 0.12 * Math.sin(b.age * 2.3) + wind.x * 0.4;
+    return ev;
+  }
   if (b.crashed > 0) {
     b.crashed -= dt;
     b.slack = false;
     b.pulling = false;
     b.lineN = 0;
     if (b.crashed <= 0) {
-      // Relaunch from the player's hand with a little emergency fuel.
-      b.x = anchor.x;
-      b.y = anchor.y + 0.4;
-      b.vx = 0;
-      b.vy = 0.3;
-      b.vz = 0;
-      b.heading = 0;
-      b.psiDot = 0;
-      b.lineLen = b.baseLen;
-      b.uk = metresPerUnit(b, anchor, bounds.ceiling);
-      onSphere(b, anchor, UNIT_M / b.uk);
-      b.taut = 1;
-      b.crashed = 0;
+      // The helper picks the kite up again for a fresh launch, with a little emergency fuel.
+      holdForLaunch(b, anchor, bounds);
       b.fuel = Math.max(b.fuel, FUEL.relaunch);
     }
     return ev;

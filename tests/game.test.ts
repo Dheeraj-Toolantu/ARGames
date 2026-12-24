@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyControl, newKite, stepKite, GROUND_Y } from '../src/game/physics';
+import { emptyControl, launchKite, newKite, stepKite, GROUND_Y } from '../src/game/physics';
 import { duelTick, newFighter, segmentIntersection } from '../src/game/duel';
 import { Wind } from '../src/game/wind';
 import { SceneAnalyzer, isSkyAt } from '../src/ar/scene';
@@ -43,13 +43,17 @@ describe('kite physics', () => {
     expect(ev2.jumped).toBe(false);
   });
 
-  it('crashes on the ground and relaunches', () => {
+  it('crashes on the ground, is held for launch again, and flies once launched', () => {
     const k = newKite(anchor);
     k.y = GROUND_Y + 0.001;
     k.vy = -3;
     const ev = stepKite(k, stats, emptyControl(), calm, anchor, 1 / 60);
     expect(ev.crashed).toBe(true);
     for (let i = 0; i < 80; i++) stepKite(k, stats, emptyControl(), calm, anchor, 1 / 60);
+    // Picked up again by the helper, held for the next launch (like the simulator).
+    expect(k.ready).toBe(true);
+    expect(launchKite(k)).toBe(true);
+    for (let i = 0; i < 240; i++) stepKite(k, stats, emptyControl(), calm, anchor, 1 / 60);
     expect(k.crashed).toBe(0);
     expect(k.y).toBeGreaterThan(0.2);
   });

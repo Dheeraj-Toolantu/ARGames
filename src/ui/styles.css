@@ -768,3 +768,9 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
 .trip-path span { position: relative; padding: 2px 8px; border-radius: 99px; background: #ff7a00; color: #fff; font-size: 12px; font-weight: 800; white-space: nowrap; }
 .trip img { flex: none; width: 54px; height: 72px; object-fit: contain; }
 .trip img.sil { filter: brightness(0) opacity(0.55); }
+
+/* Battle LAUNCH, as in the simulator: the helper lets go when you tap it. */
+.pad.rk .rk-launch { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(225px * var(--bs) + var(--safe-bot, 0px)); padding: 12px 28px; font-size: 18px; font-weight: 800; pointer-events: auto; z-index: 6; animation: launch-pulse 1.4s ease-in-out infinite; }
+.pad.rk .rk-launch[hidden] { display: none; }
+@keyframes launch-pulse { 50% { box-shadow: 0 0 0 8px rgba(255, 210, 80, 0.25); } }
+@media (orientation: landscape) { .pad.rk .rk-launch { bottom: calc(120px * var(--bs) + var(--safe-bot, 0px)); } }

@@ -7,7 +7,7 @@ import type { HandTracker } from '../input/hand';
 import { sfx, buzz } from '../audio';
 import { makeRng, clamp } from './rng';
 import { Wind, type WindSample } from './wind';
-import { angleDiff, emptyControl, farScale, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, LINE_MAX, LINE_MIN, type Control, type KiteBody } from './physics';
+import { angleDiff, emptyControl, farScale, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, LINE_MAX, LINE_MIN, type Control, type KiteBody, holdForLaunch, launchKite } from './physics';
 import { KiteTail } from './tail';
 import { drawFlyer, lookFor, type FlyerLook } from './flyer';
 import { cleanCutReady, conditionOf, duelTick, isStyle, newFighter, sawRate, segmentIntersection, STYLES, TENSION_LOW, tensionZone, type Condition, type DuelEvent, type Fighter, type Pt, type Style, type TensionZone } from './duel';
@@ -71,6 +71,8 @@ export interface GameResult {
 }
 
 export interface Hud {
+  /** Your kite is held for launch: show the LAUNCH button. */
+  canLaunch: boolean;
   /** 360° sky on. */
   sky360: boolean;
   /** Kites on screen (CSS px from the canvas's top left), so the HUD can turn see-through over them. */
@@ -360,6 +362,9 @@ export class Game {
       this.bot = newKite(this.botAnchor(), cfg.net ? 1.15 : BOT_LINE[this.bf.style]);
       this.bot.x += 0.1;
     }
+    // Like the simulator, every kite starts held up by a helper, waiting for LAUNCH.
+    holdForLaunch(this.player, this.playerAnchor());
+    if (this.bot && !cfg.net) holdForLaunch(this.bot, this.botAnchor());
     for (const [k, v] of Object.entries(cfg.startPowers ?? {})) this.powers[k as PowerType] = v ?? 0;
     this.bind();
   }
@@ -406,6 +411,7 @@ export class Game {
     this.keys.add(k);
     // Same layout as Yodhha: WASD steer · J pull · K cut · L dheel · Shift dive · Space tug · U power · I astra.
     if (k === ' ') this.jumpQueued = true;
+    if (e.key === 'Enter') this.launchQueued = true;
     if (k === 'k' || k === 'c') this.cutQueued = true;
     if (e.key === 'Shift') this.diveQueued = true;
     if (k === 'i') this.astraQueued = true;
@@ -508,6 +514,33 @@ export class Game {
     this.stick.y = y;
   }
   /** Steering zones: -1 = hold left, +1 = hold right (turns the nose). */
+  /** LAUNCH: the helper lets go and the wind takes your kite up (as in the simulator). */
+  launch() {
+    if (this.paused || this.countdown > 0 || this.endResult) {
+      return false;
+    }
+    if (!this.player.ready) return false;
+    launchKite(this.player);
+    this.readyFor = 0;
+    sfx.jump();
+    this.burst(this.player.x, this.player.y, 8, 'rgba(255,255,255,0.8)', 0.006);
+    return true;
+  }
+  private readyFor = 0;
+  private botReadyFor = 0;
+  private launchQueued = false;
+  /** A steady 0..1 from the seed (the rival's launch delay). */
+  private seedFrac() {
+    return ((this.cfg.seed * 9301 + 49297) % 233280) / 233280;
+  }
+
+  /** Phone tilt steering, -1..1 (0 = off or level). Smoothed like the simulator's. */
+  setTilt(v: number) {
+    this.tiltIn = clamp(v, -1, 1);
+  }
+  private tiltIn = 0;
+  private tiltS = 0;
+
   setTurn(v: number) {
     this.turnIn = clamp(v, -1, 1);
   }
@@ -771,7 +804,11 @@ export class Game {
     // Real-kite steering, like the simulator: left/right turn the nose.
     c.steerX = 0;
     c.steerY = 0;
-    c.turn = clamp(this.turnIn + (K('arrowright', 'd') ? 1 : 0) - (K('arrowleft', 'a') ? 1 : 0), -1, 1);
+    // Tilt the phone to steer (simulator setting): a small dead zone, then smoothed
+    // so it nudges the nose instead of jerking it.
+    const tilt = Math.abs(this.tiltIn) > 0.08 ? this.tiltIn : 0;
+    this.tiltS += clamp(tilt - this.tiltS, -0.1, 0.1);
+    c.turn = clamp(this.turnIn + this.tiltS + (K('arrowright', 'd') ? 1 : 0) - (K('arrowleft', 'a') ? 1 : 0), -1, 1);
     this.reelKeys = (K('arrowup', 'w') ? 1 : 0) - (K('arrowdown', 's') ? 1 : 0);
     if (Math.abs(this.stick.x) + Math.abs(this.stick.y) > 0.01) {
       c.turn = undefined;
@@ -858,13 +895,9 @@ export class Game {
         }
       } else this.countdown -= dt;
       if (Math.ceil(this.countdown) !== before) sfx.click();
-      // Hover gently while counting down.
-      this.player.y += (this.playerAnchor().y + 0.5 - this.player.y) * dt * 3;
-      this.player.x += (this.playerAnchor().x - this.player.x) * dt * 3;
-      if (this.bot) {
-        this.bot.y += (this.botAnchor().y + 0.55 - this.bot.y) * dt * 3;
-        this.bot.x += (this.botAnchor().x - 0.1 - this.bot.x) * dt * 3;
-      }
+      // The helpers hold the kites up, ready to launch.
+      stepKite(this.player, this.cfg.kite, emptyControl(), this.windNow, this.playerAnchor(), dt, { speed: 1, sensitivity: 1 }, this.bounds());
+      if (this.bot && this.botDef && !this.cfg.net) stepKite(this.bot, this.botDef, emptyControl(), this.windNow, this.botAnchor(), dt, { speed: 1, sensitivity: 1 }, this.bounds());
       this.recordTails();
       this.updateParticles(dt);
       return;
@@ -891,6 +924,12 @@ export class Game {
 
     const c = this.gatherControl();
     const pa = this.playerAnchor();
+    if (this.player.ready) {
+      // Waiting for LAUNCH. If you don't, the helper lets go by themselves.
+      this.readyFor += dt;
+      if (this.launchQueued || c.jump || this.readyFor > 6) this.launch();
+    } else this.readyFor = 0;
+    this.launchQueued = false;
     const mods = {
       speed: this.active.speed > 0 ? 1.5 : 1,
       sensitivity: this.cfg.settings.sensitivity,
@@ -1099,6 +1138,14 @@ export class Game {
       dive: false,
     };
     const scale = 0.55 + skill * 0.45;
+    if (bot.ready) {
+      // The rival's helper launches it a moment after it is ready.
+      this.botReadyFor += dt;
+      if (this.botReadyFor > 0.6 + (this.seedFrac() * 0.6)) {
+        launchKite(bot);
+        this.botReadyFor = 0;
+      }
+    }
     const bev = stepKite(bot, this.botDef!, ctl, this.windNow, ba, dt, { speed: scale, sensitivity: 1, fuel: STYLES[bf.style].fuel, damage: 100 - bf.hp, rough: this.rough(bot), runV: this.bRun }, this.bounds());
     bf.slack = bot.slack;
     bf.tension = bot.tension;
@@ -1324,7 +1371,7 @@ export class Game {
       const p = this.player;
       const r3 = (v: number) => Math.round(v * 1000) / 1000;
       const evading = p.diving > 0 || this.pf.evade > 0;
-      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: (this.active.speed > 0 ? 1 : 0) | (this.astraOn > 0 ? 2 : 0), md: (p.slack ? 1 : 0) | (evading ? 2 : 0) | (p.pulling ? 4 : 0), ax: r3(this.pax), zo: r3((this.pax - this.pax0) / this.zoneHalf), hw: r3(this.aspect / 2), ln: r3(p.lineLen) });
+      net.send({ t: 'st', dx: r3(p.x - pa.x), dy: r3(p.y - pa.y), vx: r3(p.vx), vy: r3(p.vy), a: r3(p.angle), tn: r3(p.tension), cr: r3(p.crashed), sp: r3(speedOf(p)), pw: (this.active.speed > 0 ? 1 : 0) | (this.astraOn > 0 ? 2 : 0), md: (p.slack ? 1 : 0) | (evading ? 2 : 0) | (p.pulling ? 4 : 0) | (p.ready ? 8 : 0), ax: r3(this.pax), zo: r3((this.pax - this.pax0) / this.zoneHalf), hw: r3(this.aspect / 2), ln: r3(p.lineLen) });
     }
   }
 
@@ -1366,6 +1413,7 @@ export class Game {
     bot.slack = !!((r.md ?? 0) & 1);
     bot.pulling = !!((r.md ?? 0) & 4);
     bot.crashed = Math.max(0, r.cr - age);
+    bot.ready = !!((r.md ?? 0) & 8);
   }
 
   private updateNetDuel(dt: number, wantCut: boolean, crossing: boolean, aEdge: number, bEdge: number) {
@@ -1925,7 +1973,7 @@ export class Game {
     if (this.bot && this.botDef) {
       const bS = size * farScale(this.bot.lineLen);
       drawKite(ctx, this.sx(this.bot.x), this.sy(this.bot.y), bS, this.bot.angle, this.botDef, this.screenTail(this.botTail, bS / size), {
-        alpha: this.bot.crashed > 0 ? 0.5 : 1,
+        alpha: this.bot.crashed > 0 && !this.bot.ready ? 0.5 : 1,
         shield: (this.bf?.shield ?? 0) > 0,
         t: this.t,
         flutter: 0.3 + Math.abs(this.windNow.y) + (1 - this.bot.tension) * 0.5,
@@ -1948,7 +1996,7 @@ export class Game {
       const jumpGlow = this.player.sinceJump < 0.25 ? 'rgba(255,255,255,0.9)' : this.active.speed > 0 ? 'rgba(255,200,0,0.9)' : undefined;
       const pS = size * farScale(this.player.lineLen);
       drawKite(ctx, this.sx(this.player.x), this.sy(this.player.y), pS, this.player.angle, this.cfg.kite, this.screenTail(this.playerTail, pS / size), {
-        alpha: this.player.crashed > 0 ? 0.5 : this.player.fuel <= 0 ? 0.8 : 1,
+        alpha: this.player.crashed > 0 && !this.player.ready ? 0.5 : this.player.fuel <= 0 ? 0.8 : 1,
         glow: jumpGlow ?? (this.player.diving > 0 ? 'rgba(150,230,255,0.9)' : undefined),
         shield: this.pf.shield > 0,
         t: this.t,
@@ -2229,6 +2277,7 @@ export class Game {
       cutReady: this.pf.cutCooldown <= 0,
       sawEdge: this.sawEdge,
       sky360: this.wide,
+      canLaunch: !!this.player.ready && this.countdown <= 0 && !this.endResult,
       kites: [this.player, this.bot].filter((k): k is KiteBody => !!k).map((k) => ({ x: this.sx(k.x) / this.dpr, y: this.sy(k.y) / this.dpr })),
     });
   }

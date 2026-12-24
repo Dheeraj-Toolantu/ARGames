@@ -26,6 +26,8 @@ import type { NetLink } from './game/engine';
 import { Nearby, cellsFor, fuzz, newSessionId, relayTransport, type NearbyMsg, type NearbyPlayer } from './net/nearby';
 import { FIREBASE_CONFIG } from './net/firebase-config';
 import { openSimulator, simPrefs, saveSimPrefs } from './sim/screens';
+import { deviceBasis } from './sim/camera3d';
+import { screenAngle } from './sim/session';
 import { inGamoria, gamoriaName, gamoriaRival, reportScore, catchPoints } from './platform';
 
 // ---------------------------------------------------------------- state
@@ -730,6 +732,7 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
   const firePower = () => power && game.usePower(power.dataset.p as PowerType);
   game.onPowerKey = firePower;
   bindPad(root, game, firePower);
+  bindTilt(game);
   $('#pause', root).addEventListener('click', () => pauseMenu(root, game, L, opts));
   game.start();
 }
@@ -744,6 +747,7 @@ function padHtml(isDuel: boolean, powers: boolean) {
   const st = S.save.settings;
   return `<section class="pad rk" style="--bs:${st.padSize};--op:${st.padOpacity}">
     <div class="rk-steer" aria-hidden="true"><span class="l">◀</span><span class="r">▶</span></div>
+    <button class="btn rk-launch" data-act="launch" id="launchb" hidden aria-label="Launch: your helper lets go and the wind takes the kite up">🪁 LAUNCH</button>
     <button class="tb rk-pull" data-act="pull" aria-label="Pull: reel in hard (khench). Tap for a tug.">⬇<b>PULL</b></button>
     <button class="tb rk-rel" data-act="dheel" aria-label="Release: let the line out (dheel)">⬆<b>RELEASE</b></button>
     <div class="tb rk-reel" data-reel aria-label="Reel: hold the left half to wind line in, the right half to let it out, or spin it"><i></i><b class="ri">−</b><span>REEL</span><b class="ro">+</b><em id="linem">35 m</em></div>
@@ -752,6 +756,21 @@ function padHtml(isDuel: boolean, powers: boolean) {
     ${powers ? `<button class="tb power-tb rk-power" data-act="power" id="power" data-p="shield"><b>🛡️</b><em>Shield</em><span>x0</span></button>` : ''}
     ${isDuel ? `<button class="tb rk-astra" data-act="astra" id="astra">🔥<br/>Astra</button>` : ''}
   </section>`;
+}
+
+/**
+ * Tilt the phone to steer, as in the simulator (Settings: Tilt the Phone to
+ * Steer): lean it like a steering wheel, right edge down turns the kite right.
+ */
+function bindTilt(game: Game) {
+  const onO = (e: DeviceOrientationEvent) => {
+    if (!simPrefs().gyro || (e.alpha === null && e.beta === null)) return game.setTilt(0);
+    const B = deviceBasis(e.alpha ?? 0, e.beta ?? 0, e.gamma ?? 0, screenAngle());
+    const roll = (Math.asin(Math.max(-1, Math.min(1, B.right.z))) * 180) / Math.PI;
+    game.setTilt(Math.max(-1, Math.min(1, -roll / 25)));
+  };
+  window.addEventListener('deviceorientation', onO);
+  S.cleanup.push(() => window.removeEventListener('deviceorientation', onO));
 }
 
 /**
@@ -771,7 +790,8 @@ function bindPad(root: HTMLElement, game: Game, firePower: () => void) {
   let reelRate = 0;
   let reelT = 0;
   const tap = (act: string) => {
-    if (act === 'astra') game.useAstra();
+    if (act === 'launch') game.launch();
+    else if (act === 'astra') game.useAstra();
     else if (act === 'power') firePower();
   };
   const refresh = () => {
@@ -968,6 +988,8 @@ function seeThrough(root: HTMLElement, h: Hud) {
 const lineHud = { m: 0, t: 0, dir: 0 };
 function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
   seeThrough(root, h);
+  const lb = root.querySelector<HTMLElement>('#launchb');
+  if (lb && lb.hidden === h.canLaunch) lb.hidden = !h.canLaunch;
   const set = (id: string, txt: string) => {
     const el = root.querySelector('#' + id);
     if (el && el.textContent !== txt) el.textContent = txt;
@@ -1525,7 +1547,7 @@ function settingsPanelHtml(): string {
       <div class="setting"><span>Button Size</span><input type="range" min="0.8" max="1.3" step="0.05" value="${st.padSize}" id="padsize" /></div>
       <div class="setting"><span>Button Opacity</span><input type="range" min="0.4" max="1" step="0.05" value="${st.padOpacity}" id="padop" /></div>
       <div class="setting col"><span>Simulator hand</span><div class="seg" id="hand"><button data-h="right" class="${sp.hand === 'right' ? 'on' : ''}">Right-handed</button><button data-h="left" class="${sp.hand === 'left' ? 'on' : ''}">Left-handed</button></div></div>
-      ${ssw('gyro', 'Tilt the Phone to Steer', 'Simulator: lean the phone left or right')}
+      ${ssw('gyro', 'Tilt the Phone to Steer', 'Simulator and battles: lean the phone left or right like a steering wheel')}
       ${sw('handTracking', 'Fingertip Tracking', 'Battles: steer with your index finger in front of the camera (on-device). Flick up = tug, pinch = cut.')}`)}
     ${sec('⚔️', 'Battles', `
       ${sw('sky360', '360° Battle Sky', 'On: the sky goes all the way round you; turn your phone to look around. Off (default): a fixed battlefield in front of you.')}
@@ -3004,7 +3026,7 @@ function tutorialCard(note = '') {
   $('#go').addEventListener('click', () =>
     withCamera(() =>
       fly
-        ? void play(TUT_FLY, { tutorial: 'fly', tips: ['◀ ▶ Hold the left or right side to turn the nose', '💨 Grab the blue wind orbs: they are your air fuel', '⬇ Hold PULL to dart · tap PULL to tug up', '🧵 Hold the reel: − winds line in, + lets it out', '🪙 Fly through 5 coins!'] })
+        ? void play(TUT_FLY, { tutorial: 'fly', tips: ['🪁 Tap LAUNCH: your helper lets go and the wind takes the kite up', '◀ ▶ Hold the left or right side to turn the nose (or tilt the phone: Settings)', '💨 Grab the blue wind orbs: they are your air fuel', '⬇ Hold PULL to dart · tap PULL to tug up', '🧵 Hold the reel: − winds line in, + lets it out', '🪙 Fly through 5 coins!'] })
         : void play(TUT_CUT, { tutorial: 'cut', bot: PRACTICE_BOT, tips: ['✖️ Steer so the strings cross', '🔄 Lost the rival? Follow the red arrow', '🪚 Hold PULL to strike and saw: green ring = winning', '🧵 Keep the tension needle in the green', '⚠️ Red string = strike coming: turn the nose hard!', '✂️ Dodged? PULL again now for a clean cut', '⬆ Losing? Hold RELEASE to let line out', '🔥 Astra glowing? Tap it!'] }),
     ),
   );
