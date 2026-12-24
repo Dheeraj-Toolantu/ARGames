@@ -213,6 +213,14 @@ const QUICK_TURN_WINDOW = 0.5;
 const DUEL_EVENTS: DuelEvent[] = ['clean-cut', 'rushed-cut', 'strike-hit', 'strike-dodged', 'dodged', 'strike-start'];
 const isDuelEvent = (e: unknown): e is DuelEvent => DUEL_EVENTS.includes(e as DuelEvent);
 const KITE_RADIUS = 0.055;
+/**
+ * How far away the sky looks: kites and the rewards around them (coins, air
+ * fuel, stars, power-ups) are drawn at this share of their old size, so they
+ * look far out in the sky, about as big as the simulator shows a kite on its line.
+ */
+export const FAR_DRAW = 0.6;
+/** Pickup range for those smaller rewards: a little more than they look, so they stay easy to grab. */
+const PICK_K = 0.85;
 
 export class Game {
   private ctx: CanvasRenderingContext2D;
@@ -1575,14 +1583,14 @@ export class Game {
           it.y += (dy / d) * dt * 0.9;
         }
       }
-      if (p.crashed <= 0 && Math.hypot(wrapC(p.x - it.x), p.y + 0.01 - it.y) < KITE_RADIUS + it.r) {
+      if (p.crashed <= 0 && Math.hypot(wrapC(p.x - it.x), p.y + 0.01 * FAR_DRAW - it.y) < (KITE_RADIUS + it.r) * PICK_K) {
         this.collect(it);
         this.items.splice(i, 1);
         continue;
       }
       // AI rivals need air fuel too (on this phone only: a friend's phone has its own orbs).
       const b = this.bot;
-      if (it.type === 'fuel' && b && !this.cfg.net && b.crashed <= 0 && Math.hypot(wrapC(b.x - it.x), b.y + 0.01 - it.y) < KITE_RADIUS + it.r) {
+      if (it.type === 'fuel' && b && !this.cfg.net && b.crashed <= 0 && Math.hypot(wrapC(b.x - it.x), b.y + 0.01 * FAR_DRAW - it.y) < (KITE_RADIUS + it.r) * PICK_K) {
         b.fuel = Math.min(1, b.fuel + 0.3);
         this.burst(it.x, it.y, 8, '#7fdcff', 0.006);
         this.items.splice(i, 1);
@@ -1957,19 +1965,19 @@ export class Game {
     // Items
     for (const it of this.items) {
       const fade = Math.min(1, it.age * 4, (it.life - it.age) * 2);
-      const bob = Math.sin(this.t * 2 + it.phase) * 0.008;
-      drawItem(ctx, it.type, this.sx(it.x), this.sy(it.y + bob), it.r * H, this.t + it.phase, fade);
+      const bob = Math.sin(this.t * 2 + it.phase) * 0.008 * FAR_DRAW;
+      drawItem(ctx, it.type, this.sx(it.x), this.sy(it.y + bob), it.r * H * FAR_DRAW, this.t + it.phase, fade);
     }
 
     // About the size the simulator shows a kite this far out (smaller on a longer line).
-    const size = H * 0.047;
+    const size = H * 0.05 * FAR_DRAW;
     const pa = this.playerAnchor();
     // Strings
     if (this.endResult?.reason !== 'was-cut') {
       // In 2D the string starts at the flyer's raised hand.
       const hand = !ar && this.pHand ? this.pHand : { x: this.sxRel(this.player.x, pa.x), y: this.sy(pa.y) };
       const striking = this.pf.strike > 0;
-      drawString(ctx, hand.x, hand.y, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2 * farScale(this.player.lineLen), this.player.tension, this.astraOn > 0 || striking ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.5, H * 0.002) * (this.astraOn > 0 || striking ? 1.6 : 1), {
+      drawString(ctx, hand.x, hand.y, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2 * farScale(this.player.lineLen), this.player.tension, this.astraOn > 0 || striking ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.2, H * 0.0015) * (this.astraOn > 0 || striking ? 1.6 : 1), {
         slack: this.player.slack,
         windX: this.windNow.x,
         far: this.player.lineLen,
@@ -1982,7 +1990,7 @@ export class Game {
       // A rival's strike winding up shows as a glowing, thicker string: your cue to quick-turn.
       const theyStrike = (this.bf?.strike ?? 0) > 0;
       const bh = !ar && this.bHand ? this.bHand : { x: this.sxRel(this.bot.x, ba.x), y: this.sy(ba.y) };
-      drawString(ctx, bh.x, bh.y, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2 * farScale(this.bot.lineLen), this.bot.tension, theyStrike ? 'rgba(255,60,60,1)' : 'rgba(255,90,90,0.95)', Math.max(1.5, H * 0.002) * (theyStrike ? 2 : 1), {
+      drawString(ctx, bh.x, bh.y, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2 * farScale(this.bot.lineLen), this.bot.tension, theyStrike ? 'rgba(255,60,60,1)' : 'rgba(255,90,90,0.95)', Math.max(1.2, H * 0.0015) * (theyStrike ? 2 : 1), {
         slack: bs,
         windX: this.windNow.x,
         far: this.bot.lineLen,
@@ -2002,17 +2010,20 @@ export class Game {
         flutter: 0.3 + Math.abs(this.windNow.y) + (1 - this.bot.tension) * 0.5,
         fire: this.cfg.net ? !!((this.remote?.pw ?? 0) & 2) : false,
       });
-      ctx.font = `600 ${Math.round(H * 0.018)}px system-ui, sans-serif`;
+      // A small name tag, in scale with a far-away kite (still readable).
+      const fs = Math.max(10, Math.round(H * 0.014));
+      ctx.font = `600 ${fs}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
       const label = this.cfg.bot!.name;
-      const lw = ctx.measureText(label).width + H * 0.02;
+      const lw = ctx.measureText(label).width + fs * 0.9;
       // Keep the name tag fully on screen.
       const lx = clamp(this.sx(this.bot.x), lw / 2 + 4, W - lw / 2 - 4);
       if (Math.abs(this.sx(this.bot.x) - lx) > lw) ctx.globalAlpha = 0;
-      ctx.fillRect(lx - lw / 2, this.sy(this.bot.y) - size * 1.55, lw, H * 0.026);
+      const ty = this.sy(this.bot.y) - size * 1.7 - fs * 1.4;
+      ctx.fillRect(lx - lw / 2, ty, lw, fs * 1.4);
       ctx.fillStyle = '#fff';
-      ctx.fillText(label, lx, this.sy(this.bot.y) - size * 1.55 + H * 0.019);
+      ctx.fillText(label, lx, ty + fs * 1.05);
       ctx.globalAlpha = 1;
     }
     if (this.endResult?.reason !== 'was-cut') {
