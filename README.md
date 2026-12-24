@@ -1,4 +1,4 @@
-# GameYudhh · AR Kite Battle
+# KiteVerse (AR kite battles, catching and a realistic kite simulator)
 
 **Fly · Fight · Collect.** A location-based AR kite game. Explore a real-world map, find wild kites near you, catch them by flying your own kite in AR and snagging their string with a hook, spin Kite Stops at real landmarks and battle champions at Sky Arenas in real parks.
 
@@ -137,6 +137,21 @@ In battles, the **VS bar** at the top shows both HP numbers. Where the strings c
 - **📷 AR Camera:** the rear camera shows your real sky. An on-device scene analyser finds sky, clouds, trees, buildings and ground. Coins only spawn in open sky, and kites fly *behind* trees and buildings (occlusion). Turn your phone to look around (gyroscope "motion look"). If there isn't enough sky, the game asks you to point at the sky and pauses spawning, or you can switch to 2D.
 - **🌤️ No Camera (2D):** a drawn sky with a city skyline, the same scoring and the same progression.
 - **☝️ Fingertip tracking** (Settings): MediaPipe Hand Landmarker runs on-device. In AR mode it uses the rear camera, so you hold your hand in front of the phone. In 2D mode it uses the front camera.
+
+## 🎮 On Gamoria
+
+KiteVerse is also listed on the Gamoria game platform (repository `Dheeraj-Toolantu/gamoria`, at `public/games/kiteverse/`). To update it there, build and copy in one step:
+
+```bash
+npm run build:gamoria -- ../gamoria
+```
+
+`src/platform.ts` is the bridge. When the game is opened by Gamoria (`?embed=1` in a frame):
+- it reports each finished battle, arena duel, Friend Battle, wild-kite catch and simulator flight as a Gamoria score (at most 20,000)
+- it fills in the player's Gamoria name on first run
+- it skips the offline service worker
+
+Opened any other way (the APK, a direct link), the bridge does nothing.
 
 ## ⚙️ Settings: one place for everything
 

@@ -10,7 +10,8 @@
     "test": "vitest run",
     "peer-server": "peerjs --port 9000 --path /",
     "nearby-relay": "node scripts/nearby-relay.mjs",
-    "test:rules": "npx -y firebase-tools emulators:exec --only firestore --project demo-kite-rules \"vitest run --config vitest.rules.config.ts\""
+    "test:rules": "npx -y firebase-tools emulators:exec --only firestore --project demo-kite-rules \"vitest run --config vitest.rules.config.ts\"",
+    "build:gamoria": "vite build && node scripts/to-gamoria.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",

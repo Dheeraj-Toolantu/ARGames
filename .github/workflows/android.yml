@@ -48,6 +48,6 @@ jobs:
         run: |
           gh release view apk-latest >/dev/null 2>&1 || \
             gh release create apk-latest --prerelease --target "$GITHUB_SHA" \
-              --title "AR Kite Battle - latest test APK" \
+              --title "KiteVerse - latest test APK" \
               --notes "Debug build for testing. Install on Android: allow 'Install unknown apps' for your browser or file manager."
           gh release upload apk-latest AR-Kite-Battle.apk --clobber

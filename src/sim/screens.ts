@@ -32,6 +32,8 @@ export interface SimAppHost {
   requestMotion(): Promise<void>;
   /** The player's avatar emoji and name (for the flyer on the field). */
   player(): { avatar: string; name: string };
+  /** A finished flight's points, for the Gamoria leaderboards (skill score x 50). */
+  onFlightScore?(score: number): void;
   /** The app's one Settings screen; back returns to the given screen. */
   openSettings(back: () => void): void;
   /** The same Settings panel on top of a paused flight. */
@@ -459,6 +461,7 @@ function fly(setup: FlightSetup) {
 function summary(r: FlightResult) {
   const s = r.score;
   const award = s.airtime > 3 || r.lessonDone ? recordFlight(P, { score: s, rings: r.rings, lessonDone: r.lessonDone, strongWindAir: r.strongWindAir }) : null;
+  if (award) H.onFlightScore?.(s.total * 50 + r.rings * 100 + (r.lessonDone ? 500 : 0));
   let extra = '';
   const L = r.setup.lesson;
   if (L && r.lessonDone) {

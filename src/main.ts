@@ -26,6 +26,7 @@ import type { NetLink } from './game/engine';
 import { Nearby, cellsFor, fuzz, newSessionId, relayTransport, type NearbyMsg, type NearbyPlayer } from './net/nearby';
 import { FIREBASE_CONFIG } from './net/firebase-config';
 import { openSimulator, simPrefs, saveSimPrefs } from './sim/screens';
+import { inGamoria, gamoriaName, reportScore, catchPoints } from './platform';
 
 // ---------------------------------------------------------------- state
 
@@ -168,7 +169,7 @@ function signIn() {
       <div class="brand" style="justify-content:center">🎮 Game<span class="y">Yudhh</span></div>
       <h2>Welcome!</h2>
       <p class="muted">Pick a player name and avatar. Your progress is saved on this device.</p>
-      <input class="field" id="name" maxlength="16" placeholder="Your player name" value="${esc(S.save.name)}" autocomplete="nickname" />
+      <input class="field" id="name" maxlength="16" placeholder="Your player name" value="${esc(S.save.name || gamoriaName)}" autocomplete="nickname" />
       <div class="avatars">${AVATARS.map((a) => `<button data-av="${a}" class="${a === avatar ? 'on' : ''}">${a}</button>`).join('')}</div>
       <button class="btn block" id="go" data-click>Continue as Guest</button>
       <p class="muted small">Your progress is saved on this phone.</p>
@@ -254,6 +255,7 @@ function simulator() {
     stopCamera,
     requestMotion: () => requestMotionPermission(true),
     player: () => ({ avatar: S.save.avatar, name: S.save.name }),
+    onFlightScore: (score) => reportScore(score, 'practice'),
     openSettings: (back) => settingsScreen(back),
     settingsOverlay: (parent, onClose) => settingsOverlay(parent, onClose),
   });
@@ -272,7 +274,7 @@ function campaign() {
       <span class="pill">🪙 ${s.coins}</span>
     </div>
     <div class="center" style="margin:4px 0 14px">
-      <div class="title-xl" style="font-size:40px">AR Kite Battle</div>
+      <div class="title-xl" style="font-size:40px">KiteVerse</div>
       <div class="tagline" style="font-size:16px">Feel the real kite fight in Augmented Reality!</div>
     </div>
     <div class="mode-switch" style="margin-bottom:14px">
@@ -1105,6 +1107,7 @@ function award(L: LevelDef, r: GameResult, extra: { zone?: Zone; checkedIn?: boo
   give('wind-rider', L.id === 2 && r.won);
   give('gem-hunter', s.gems >= 10);
   give('collector', s.unlockedKites.length >= 3);
+  if (r.reason !== 'quit') reportScore(r.score, L.id > 0 ? 'story' : 'solo', r.won);
   s.history.unshift({ date: new Date().toISOString(), level: L.id, score: r.score, won: r.won, mode: S.mode });
   s.history = s.history.slice(0, 30);
   persist();
@@ -1219,7 +1222,7 @@ function tournamentAfter(L: LevelDef, r: GameResult, bot: BotDef) {
     toast('Rewards added to your wallet!');
     campaign();
   });
-  $('#share').addEventListener('click', () => share(t.total, 'I just won the AR Kite Battle tournament!'));
+  $('#share').addEventListener('click', () => share(t.total, 'I just won the KiteVerse tournament!'));
 }
 
 // ---------------------------------------------------------------- map / GPS challenge
@@ -1617,10 +1620,10 @@ async function share(score: number, text: string) {
   x.fillText(`⭐ ${score}`, 540, 940);
   x.font = '600 40px system-ui, sans-serif';
   x.fillStyle = '#b9b2e6';
-  x.fillText(`${S.save.name} · GameYudhh`, 540, 1030);
+  x.fillText(`${S.save.name} · KiteVerse`, 540, 1030);
   const blob: Blob | null = await new Promise((r) => c.toBlob(r, 'image/png'));
   const url = location.href.split('#')[0];
-  const msg = `${text} Come, join me in GameYudhh AR Kite Battle! ${url}`;
+  const msg = `${text} Come, join me in KiteVerse! ${url}`;
   try {
     if (blob) {
       const file = new File([blob], 'kite-battle.png', { type: 'image/png' });
@@ -2454,6 +2457,7 @@ function caughtScreen(w: WildKite, throws: number) {
   if (isNew) s.dexCaught.push(sp.id);
   const rarityBonus = { common: 0, uncommon: 20, rare: 60, epic: 150, legendary: 400 }[sp.rarity];
   const xp = 100 + (isNew ? 500 : 0) + (throws === 1 ? 50 : 0);
+  reportScore(catchPoints(sp.rarity, isNew, throws === 1), 'solo', true);
   const coins = 15 + rarityBonus;
   s.xp += xp;
   s.coins += coins;
@@ -2606,6 +2610,7 @@ function arenaSheet(p: Place) {
 function arenaResult(p: Place, r: GameResult, bot: BotDef) {
   const s = S.save;
   s.games++;
+  if (r.reason !== 'quit') reportScore(r.score + (r.won ? 1500 : 0), 'solo', r.won);
   if (r.won) {
     s.wins++;
     s.arenaWins++;
@@ -3617,10 +3622,10 @@ function friendLobby(): void {
 function inviteFriend(code: string) {
   const web = /^https?:$/.test(location.protocol) && !nativeApp && !/^(localhost|127\.)/.test(location.hostname);
   const url = web ? `${location.origin}${location.pathname}?room=${code}` : '';
-  const text = `Battle me in AR Kite Battle! 🪁 Open the game, tap Menu → Friend Battle → Join, and enter room code ${code}.`;
+  const text = `Battle me in KiteVerse! 🪁 Open the game, tap Menu → Friend Battle → Join, and enter room code ${code}.`;
   const nav = navigator as Navigator & { share?: (d: ShareData) => Promise<void> };
   if (nav.share) {
-    nav.share({ title: 'AR Kite Battle', text, url: url || undefined }).catch(() => undefined);
+    nav.share({ title: 'KiteVerse', text, url: url || undefined }).catch(() => undefined);
     return;
   }
   const all = url ? `${text} ${url}` : text;
@@ -3651,6 +3656,7 @@ function friendResult(r: GameResult): void {
   }
   const draw = r.reason === 'draw';
   if (fb && !draw) r.won ? fb.wins++ : fb.losses++;
+  reportScore(r.score + (r.won ? 1000 : 0), 'online', draw ? undefined : r.won);
   const coins = r.won ? 150 : draw ? 80 : 50;
   const xp = r.won ? 40 : draw ? 25 : 15;
   S.save.coins += coins;
@@ -3717,7 +3723,7 @@ if (nativeApp) {
     else home();
   });
 }
-if ('serviceWorker' in navigator && import.meta.env.PROD && !nativeApp) {
+if ('serviceWorker' in navigator && import.meta.env.PROD && !nativeApp && !inGamoria) {
   navigator.serviceWorker.register('./sw.js').catch(() => undefined);
 }
 // Stop sharing with nearby players while the app is in the background.

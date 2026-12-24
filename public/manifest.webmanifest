@@ -1,6 +1,6 @@
 {
-  "name": "GameYudhh AR Kite Battle",
-  "short_name": "Kite Battle",
+  "name": "KiteVerse",
+  "short_name": "KiteVerse",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",
