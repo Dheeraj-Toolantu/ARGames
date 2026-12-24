@@ -66,6 +66,8 @@ export interface KiteBody {
   lineN: number;
   /** Seconds left of a tug's sharp pull on the line. */
   tugT: number;
+  /** Metres per screen unit the kite was last placed with (0 = not yet). */
+  uk?: number;
 }
 
 export interface Control {
@@ -177,9 +179,9 @@ export const UNIT_M = 30;
 const DEG = Math.PI / 180;
 const FIGHTER = PROFILES.find((p) => p.id === 'fighter')!;
 
-/** Fighting line (manja): mass per metre and diameter, as the simulator's line. */
-const LINE_KG_PER_M = 0.001;
-const LINE_DIAM_M = 0.0009;
+/** Fighting line (manja): thin glass-coated cotton, about 0.4 g per metre. */
+const LINE_KG_PER_M = 0.0004;
+const LINE_DIAM_M = 0.0006;
 
 /** The battle patang's build (shared by every battle kite; stats scale it). */
 export const BATTLE_TUNE = { mass: 0.07, cd0: 0.08, bridle: 26, over: 1.03 };
@@ -233,12 +235,30 @@ function onSphere(b: KiteBody, anchor: { x: number; y: number }, k: number) {
  * The HUD's line metres stay baseLen × UNIT_M.
  */
 function metresPerUnit(b: KiteBody, anchor: { x: number; y: number }, ceiling: number) {
+  const len = b.lineLen;
   // The window's top sits just above the top of the sky, so a kite climbing to it
   // is held there on a tight line instead of flying over and falling back.
-  // Winding the reel changes the real line length (so a short line answers
-  // faster and a long one lags), not the window's shape on screen.
+  // A longer line reaches a little higher on screen, but mostly it carries the
+  // kite further away: more metres per screen unit (it drifts across the sky
+  // more slowly) and it is drawn smaller (farScale).
   const room = Math.max(0.3, (ceiling - anchor.y) * BATTLE_TUNE.over);
-  return (UNIT_M * b.baseLen) / room;
+  return (UNIT_M * len) / (room * skyFill(len));
+}
+
+/** Shortest and longest line on the reel (screen units; ×30 = metres). */
+export const LINE_MIN = 0.6;
+export const LINE_MAX = 3.2;
+/** The normal battle line (35 m). */
+export const LINE_REF = 1.15;
+
+/** How much of the sky the wind window spans for a line this long. */
+export function skyFill(baseLen: number) {
+  return Math.min(1, 0.95 * Math.pow(Math.max(0.1, baseLen) / LINE_REF, 0.35));
+}
+
+/** How large a kite on this much line is drawn: a kite far out looks small. */
+export function farScale(lineLen: number) {
+  return clamp(Math.pow(LINE_REF / Math.max(0.1, lineLen), 0.8), 0.38, 1.3);
 }
 
 /**
@@ -296,7 +316,8 @@ export function stepKite(
       b.heading = 0;
       b.psiDot = 0;
       b.lineLen = b.baseLen;
-      onSphere(b, anchor, UNIT_M / metresPerUnit(b, anchor, bounds.ceiling));
+      b.uk = metresPerUnit(b, anchor, bounds.ceiling);
+      onSphere(b, anchor, UNIT_M / b.uk);
       b.taut = 1;
       b.crashed = 0;
       b.fuel = Math.max(b.fuel, FUEL.relaunch);
@@ -305,7 +326,9 @@ export function stepKite(
   }
 
   b.age += dt;
-  const Uk = metresPerUnit(b, anchor, bounds.ceiling);
+  // The kite moves in metres. Its screen place is read with the scale it was
+  // drawn with, and written with the scale for the line now out.
+  const Uk = b.uk || metresPerUnit(b, anchor, bounds.ceiling);
   const P = battleProfile(s);
   const hadFuel = b.fuel > 0;
   const dmg = damageHandling(mods.damage ?? 0);
@@ -325,13 +348,26 @@ export function stepKite(
   const baseM = b.baseLen * UNIT_M;
   // Letting out (dheel): the line runs free off the reel, so it pays out only as
   // fast as the kite draws it (with a little friction), up to the extra length.
-  const maxM = baseM + 0.28 * UNIT_M;
+  const maxM = Math.min(LINE_MAX, b.baseLen + 0.28) * UNIT_M;
+  const minM = Math.max(LINE_MIN, b.baseLen - 0.32) * UNIT_M;
   if (b.slack) lineV = 0;
   else if (b.tugT > 0) lineV = -9;
-  else if (pulling) lineV = lenM > baseM - 0.32 * UNIT_M ? -3.2 * mods.speed : 0;
-  // Line taken in by a pull slips back out only while the kite pulls on it.
-  else lineV = lenM > baseM ? -5 : lenM < baseM && b.taut > 0.8 ? Math.min(1.4, 0.25 * b.lineN) : 0;
+  // Khench: hand over hand, in strokes (fast draw, short reach for the next grip).
+  else if (pulling) lineV = lenM > minM ? -3.4 * mods.speed * (1 + 0.45 * Math.sin(b.age * Math.PI * 2 * 2.2)) : 0;
+  // Line taken in by a pull slips back out only while the kite pulls on it; line
+  // let out on the reel runs out as fast as the kite draws it.
+  // (The charkhi's drag acts as a brake: the harder the kite pulls, the faster
+  // the line runs, so the kite keeps flying as it goes back.)
+  // Like a flyer, the line is given while the kite rides high, and held while a
+  // low kite climbs back.
+  else if (lenM > baseM) lineV = -11;
+  else lineV = 0;
+  // Letting line out on the reel: the charkhi is a brake. Line runs out only while
+  // the kite pulls harder than the brake, so the line stays tight and the kite
+  // keeps flying as it goes back (the faster the wind, the faster it runs out).
+
   const returning = !b.slack && !(b.tugT > 0) && !pulling;
+  const braking = returning && lenM < baseM - 1e-6;
 
   // ---- steering: turn the nose ----
   // Real-kite steering (turn) spins the nose directly. A finger/hand target or the
@@ -463,7 +499,17 @@ export function stepKite(
     if (d >= L) {
       p = { x: e.x * L, y: e.y * L, z: e.z * L };
       const vr = (v.x - hand.x) * e.x + v.y * e.y + v.z * e.z;
-      if (vr > lineV) {
+      if (braking && vr > 0) {
+        // Brake force a little under the line's normal pull: the kite slips it slowly.
+        // A flyer holds the line harder when the kite gets low (e.y = sin of its height).
+        const brakeN = (0.09 * tensionRef(P, air) + 0.1) * (1 + 4 * clamp((0.62 - e.y) / 0.25, 0, 1));
+        const dvMax = (brakeN * h) / P.mass;
+        const dv = Math.min(vr, dvMax);
+        v = { x: v.x - e.x * dv, y: v.y - e.y * dv, z: v.z - e.z * dv };
+        lineN += (P.mass * dv) / h;
+        // What the brake could not stop runs off the reel.
+        L = Math.min(baseM, L + Math.min(8, vr - dv) * h);
+      } else if (vr > lineV) {
         const dv = vr - lineV;
         v = { x: v.x - e.x * dv, y: v.y - e.y * dv, z: v.z - e.z * dv };
         lineN += (P.mass * dv) / h;
@@ -475,12 +521,14 @@ export function stepKite(
   lineN /= n;
   b.lineN = lineN;
   b.lineLen = L / UNIT_M;
-  b.x = anchor.x + p.x / Uk;
-  b.y = anchor.y + p.y / Uk;
-  b.z = p.z / Uk;
-  b.vx = v.x / Uk;
-  b.vy = v.y / Uk;
-  b.vz = v.z / Uk;
+  const Uo = metresPerUnit(b, anchor, bounds.ceiling);
+  b.uk = Uo;
+  b.x = anchor.x + p.x / Uo;
+  b.y = anchor.y + p.y / Uo;
+  b.z = p.z / Uo;
+  b.vx = v.x / Uo;
+  b.vy = v.y / Uo;
+  b.vz = v.z / Uo;
 
   // Air fuel.
   b.fuel -= dt * (FUEL.idle + (pulling ? FUEL.pull : 0)) * (mods.fuel ?? 1);
@@ -512,7 +560,7 @@ export function stepKite(
     if (b.vx > 0) b.vx *= -0.2;
     held = true;
   }
-  if (held) onSphere(b, anchor, UNIT_M / Uk);
+  if (held) onSphere(b, anchor, UNIT_M / Uo);
 
   // Ground: crash and relaunch.
   if (b.y < bounds.ground) {

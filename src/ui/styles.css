@@ -715,7 +715,14 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
 .pad.rk .rk-reel { --s: 76px; --b: 18px; right: auto; left: 50%; margin-left: calc(-38px * var(--bs)); border: 2px solid rgba(255, 255, 255, 0.35); background: radial-gradient(circle, #8b5a2b 0 22%, #c98b4a 23% 60%, #6b4220 61% 66%, rgba(0, 0, 0, 0.35) 67%); }
 .pad.rk .rk-reel > i { position: absolute; inset: 6px; border-radius: 50%; background: conic-gradient(from 0deg, transparent 0 80deg, rgba(255, 255, 255, 0.35) 80deg 100deg, transparent 100deg 260deg, rgba(255, 255, 255, 0.35) 260deg 280deg, transparent 280deg); pointer-events: none; }
 .pad.rk .rk-reel > span { position: relative; font-size: calc(10px * var(--bs)); pointer-events: none; }
+.pad.rk .rk-reel > b { position: absolute; top: 50%; transform: translateY(-50%); font-size: calc(17px * var(--bs)); font-weight: 900; line-height: 1; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7); opacity: 0.85; }
+.pad.rk .rk-reel > b.ri { left: 9%; }
+.pad.rk .rk-reel > b.ro { right: 9%; }
+.pad.rk .rk-reel.in > b.ri, .pad.rk .rk-reel.out > b.ro { color: #ffd36b; opacity: 1; transform: translateY(-50%) scale(1.3); }
+.pad.rk .rk-reel.in, .pad.rk .rk-reel.out { box-shadow: 0 0 0 3px rgba(255, 211, 107, 0.55); }
 .pad.rk .rk-reel > em { position: absolute; top: -18px; left: 50%; transform: translateX(-50%); font-style: normal; font-size: 11px; font-weight: 800; white-space: nowrap; padding: 1px 6px; border-radius: 99px; background: rgba(10, 8, 40, 0.6); pointer-events: none; }
+.pad.rk .rk-reel > em.out { color: #9fe8ff; }
+.pad.rk .rk-reel > em.in { color: #ffd36b; }
 .pad.rk .rk-run { --s: 54px; --b: 112px; right: auto; border-color: #ffd36b; font-size: calc(13px * var(--bs)); }
 .pad.rk .rk-run.l { left: calc(12px * var(--bs) + max(10px, env(safe-area-inset-left))); }
 .pad.rk .rk-run.r { left: calc(72px * var(--bs) + max(10px, env(safe-area-inset-left))); }

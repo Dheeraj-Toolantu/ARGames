@@ -37,7 +37,7 @@ export type NetMsg =
    * pw: 1 = Speed power, 2 = Astra (bit flags). md: 1 = Dheel (line out), 2 = evading (dive or quick turn), 4 = pulling.
    * ax: where the sender stands on the 360° circle (sender's own coordinates).
    */
-  | { t: 'st'; dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; md?: number; ax?: number; zo?: number; hw?: number }
+  | { t: 'st'; dx: number; dy: number; vx: number; vy: number; a: number; tn: number; cr: number; sp: number; pw: number; md?: number; ax?: number; zo?: number; hw?: number; ln?: number }
   /** Guest → host: CUT pressed / shield used. */
   | { t: 'cut' }
   | { t: 'shield' }

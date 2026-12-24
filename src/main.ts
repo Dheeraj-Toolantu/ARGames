@@ -147,10 +147,10 @@ const speciesImg = (id: string, size = 80) => kiteImg('s:' + id, size);
 function splash() {
   show(`
     <div class="splash">
-      <div class="brand">🎮 Game<span class="y">Yudhh</span></div>
+      <div class="brand">🪁 Kite<span class="y">Verse</span></div>
       <img class="kite-hero" src="${kiteImg('rainbow', 200)}" alt="" />
       <div>
-        <div class="title-xl">AR KITE<br/>BATTLE</div>
+        <div class="title-xl">KITE<br/>VERSE</div>
         <div class="tagline">Fly • Fight • Collect</div>
       </div>
       <button class="btn" id="start" data-click>Start Game ▶</button>
@@ -166,7 +166,7 @@ function signIn() {
   let avatar = S.save.avatar;
   show(`
     <div class="stack center" style="padding-top:6vh">
-      <div class="brand" style="justify-content:center">🎮 Game<span class="y">Yudhh</span></div>
+      <div class="brand" style="justify-content:center">🪁 Kite<span class="y">Verse</span></div>
       <h2>Welcome!</h2>
       <p class="muted">Pick a player name and avatar. Your progress is saved on this device.</p>
       <input class="field" id="name" maxlength="16" placeholder="Your player name" value="${esc(S.save.name || gamoriaName)}" autocomplete="nickname" />
@@ -730,7 +730,7 @@ function padHtml(isDuel: boolean, powers: boolean) {
     <div class="rk-steer" aria-hidden="true"><span class="l">◀</span><span class="r">▶</span></div>
     <button class="tb rk-pull" data-act="pull" aria-label="Pull: reel in hard (khench). Tap for a tug.">⬇<b>PULL</b></button>
     <button class="tb rk-rel" data-act="dheel" aria-label="Release: let the line out (dheel)">⬆<b>RELEASE</b></button>
-    <div class="tb rk-reel" data-reel aria-label="Reel: spin clockwise to wind in, anticlockwise to let out"><i></i><span>REEL</span><em id="linem">35 m</em></div>
+    <div class="tb rk-reel" data-reel aria-label="Reel: hold the left half to wind line in, the right half to let it out, or spin it"><i></i><b class="ri">−</b><span>REEL</span><b class="ro">+</b><em id="linem">35 m</em></div>
     <button class="tb rk-run l" data-act="runL" aria-label="Run left">◀<br/>🏃</button>
     <button class="tb rk-run r" data-act="runR" aria-label="Run right">▶<br/>🏃</button>
     ${powers ? `<button class="tb power-tb rk-power" data-act="power" id="power" data-p="shield"><b>🛡️</b><em>Shield</em><span>x0</span></button>` : ''}
@@ -749,7 +749,7 @@ function bindPad(root: HTMLElement, game: Game, firePower: () => void) {
   const zone = pad.querySelector<HTMLElement>('.rk-steer')!;
   const reel = pad.querySelector<HTMLElement>('[data-reel]')!;
   const reelDisc = reel.querySelector<HTMLElement>('i')!;
-  type Finger = { kind: 'steer' | 'btn' | 'reel'; act?: string; side?: number; t0: number; a?: number; at?: number };
+  type Finger = { kind: 'steer' | 'btn' | 'reel'; act?: string; side?: number; t0: number; a?: number; at?: number; spun?: number };
   const fingers = new Map<string | number, Finger>();
   const vib = () => S.save.settings.vibration && navigator.vibrate?.(8);
   let reelRate = 0;
@@ -786,7 +786,12 @@ function bindPad(root: HTMLElement, game: Game, firePower: () => void) {
       return true;
     }
     if (el && reel.contains(el)) {
-      fingers.set(id, { kind: 'reel', t0: performance.now(), a: reelAngle(x, y), at: performance.now() });
+      // Hold the left half (−) to wind in, the right half (+) to let line out.
+      const r = reel.getBoundingClientRect();
+      const side = x < r.left + r.width / 2 ? 1 : -1;
+      fingers.set(id, { kind: 'reel', side, t0: performance.now(), a: reelAngle(x, y), at: performance.now(), spun: 0 });
+      holdReel(side);
+      vib();
       return true;
     }
     if (el && zone.contains(el)) {
@@ -807,6 +812,10 @@ function bindPad(root: HTMLElement, game: Game, firePower: () => void) {
     const dt = Math.max(8, now - f.at!) / 1000;
     f.a = a;
     f.at = now;
+    f.spun! += Math.abs(d);
+    // Holding still keeps the hold going; spinning takes over once it turns.
+    if (f.spun! < 0.6) return;
+    reel.classList.remove('in', 'out');
     // Clockwise winds in. One turn in ~0.7 s is full speed.
     reelRate = Math.max(-1, Math.min(1, d / dt / ((2 * Math.PI) / 0.7)));
     reelT = now;
@@ -821,11 +830,30 @@ function bindPad(root: HTMLElement, game: Game, firePower: () => void) {
     if (f.kind === 'btn' && f.act === 'pull' && performance.now() - f.t0 < 200) game.jump();
     if (f.kind === 'reel') {
       reelRate = 0;
+      reelHeld = 0;
+      reel.classList.remove('in', 'out');
       game.setReel(0);
     }
   };
+  function holdReel(side: number) {
+    reelHeld = side;
+    reelRate = side * 0.85;
+    reelT = performance.now();
+    reel.classList.toggle('in', side > 0);
+    reel.classList.toggle('out', side < 0);
+    game.setReel(reelRate);
+  }
   // The reel only turns while the finger keeps spinning it.
+  let reelHeld = 0;
+  let spinA = 0;
   const reelTimer = window.setInterval(() => {
+    if (reelHeld && ![...fingers.values()].some((f) => f.kind === 'reel' && f.spun! >= 0.6)) {
+      // A held reel turns on its own: spin the disc to show it.
+      spinA += reelHeld * 0.5;
+      reelDisc.style.transform = `rotate(${spinA}rad)`;
+      reelT = performance.now();
+      return;
+    }
     if (reelRate && performance.now() - reelT > 140) {
       reelRate = 0;
       game.setReel(0);
@@ -921,6 +949,7 @@ function seeThrough(root: HTMLElement, h: Hud) {
   });
 }
 
+const lineHud = { m: 0, t: 0, dir: 0 };
 function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
   seeThrough(root, h);
   const set = (id: string, txt: string) => {
@@ -947,7 +976,18 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
     astra.classList.toggle('on', h.astraOn > 0);
   }
   root.querySelector('[data-act="dheel"]')?.classList.toggle('on', h.slack);
-  set('linem', `🧵 ${h.lineM} m`);
+  // Line out, with ▲ / ▼ while it runs out or comes in, and a charkhi tick in
+  // the hand every 5 m.
+  const lm = h.lineM;
+  const dir = lm > lineHud.m ? 1 : lm < lineHud.m ? -1 : 0;
+  if (dir) lineHud.t = performance.now();
+  if (dir) lineHud.dir = dir;
+  const moving = performance.now() - lineHud.t < 350 ? lineHud.dir : 0;
+  if (Math.floor(lm / 5) !== Math.floor(lineHud.m / 5) && lineHud.m > 0) S.save.settings.vibration && navigator.vibrate?.(6);
+  lineHud.m = lm;
+  set('linem', `🧵 ${lm} m${moving > 0 ? ' ▲' : moving < 0 ? ' ▼' : ''}`);
+  root.querySelector('#linem')?.classList.toggle('out', moving > 0);
+  root.querySelector('#linem')?.classList.toggle('in', moving < 0);
   root.querySelector('[data-act="dive"]')?.classList.toggle('cool', h.diveCooldown > 0);
   root.querySelector('[data-act="pull"]')?.classList.toggle('empty', h.fuel <= 0);
   const php = root.querySelector('#php') as HTMLElement | null;
@@ -1612,7 +1652,7 @@ async function share(score: number, text: string) {
   x.textAlign = 'center';
   x.fillStyle = '#ffcc1a';
   x.font = 'italic 900 84px system-ui, sans-serif';
-  x.fillText('AR KITE BATTLE', 540, 120);
+  x.fillText('KITEVERSE', 540, 120);
   x.fillStyle = '#fff';
   x.font = '800 54px system-ui, sans-serif';
   x.fillText(text.slice(0, 40), 540, 800);
@@ -1620,7 +1660,7 @@ async function share(score: number, text: string) {
   x.fillText(`⭐ ${score}`, 540, 940);
   x.font = '600 40px system-ui, sans-serif';
   x.fillStyle = '#b9b2e6';
-  x.fillText(`${S.save.name} · KiteVerse`, 540, 1030);
+  x.fillText(`${S.save.name} · Fly · Fight · Catch`, 540, 1030);
   const blob: Blob | null = await new Promise((r) => c.toBlob(r, 'image/png'));
   const url = location.href.split('#')[0];
   const msg = `${text} Come, join me in KiteVerse! ${url}`;
@@ -2826,7 +2866,7 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
       '✖️ Steer so your string <b>crosses</b> theirs, then hold <b>🪚 Pull</b> to <b>strike</b> (your string glows orange). Their string glowing <b>red</b> = a strike is coming at you.',
       '↺ <b>Quick turn</b>: swing your kite\'s nose hard the other way just before a strike lands to dodge it. The attacker is left <b>over-extended</b> and you get an <b>OPENING</b>.',
       '✂️ <b>Counterattack</b>: during your opening, a fresh <b>PULL</b> (or a sharp <b>RELEASE</b>) while the strings cross is a <b>clean cut</b>. A critical kite (75%+ damage) can also be cut cleanly.',
-      '🪢 <b>⬆ RELEASE (Dheel)</b> lets line out: your kite spins freely and their saw barely hurts, but you cannot saw. The <b>reel</b> in the middle winds the line in (spin clockwise) or lets it out. A tap on <b>PULL</b> is a <b>tug</b> that lifts the kite.',
+      '🪢 <b>⬆ RELEASE (Dheel)</b> lets line out: your kite spins freely and their saw barely hurts, but you cannot saw. Line you pull in or let out stays that way. The <b>reel</b> in the middle sets the line length: hold <b>−</b> to wind in (a short line is quick and agile), hold <b>+</b> to let out (up to 96 m: the kite flies far away, high and small, and drifts more slowly), or spin it. A tap on <b>PULL</b> is a <b>tug</b> that lifts the kite.',
       '🧵 <b>String tension</b>: keep the needle in the <b>green</b>. Slack = poor control and a weak saw. Too tight = stiff turns and a string that takes extra damage. Optimal = best combat power.',
       '🌬️ <b>Wind</b>: strong wind makes kites faster, side wind pushes you, and <b>gusts</b> (warned on screen) hit everyone at the same moment. Fly <b>upwind of and above</b> the rival for a sawing edge. Air near buildings is <b>rough</b>: kites shake there.',
       '🩹 <b>Damage</b>: 0–25% normal · 25–50% slight wobble · 50–75% hard to control · 75–100% critical. At 100% your string is cut. In <b>✂️ Elimination</b> rules (Settings) one clean cut wins.',
@@ -2846,7 +2886,7 @@ const HELP: Record<HelpTopic, { icon: string; title: string; lines: string[] }> 
     lines: [
       '◀ ▶ Hold the <b>left or right side</b> of the sky to turn the nose. The kite flies where its nose points, so turns swoop like a real patang.',
       '💨 Kites fly on <b>Air fuel</b>. It slowly runs down; fly through the swirling <b>blue wind orbs</b> to refill. Empty = the kite sinks.',
-      '⬇ Hold <b>PULL</b> to reel in and dart along the nose (burns more fuel). A quick tap is a <b>tug</b> that jerks it up. Point the nose down and pull to <b>dive</b>. Hold <b>⬆ RELEASE</b> to let the line out, or spin the <b>reel</b>.',
+      '⬇ Hold <b>PULL</b> to reel in and dart along the nose (burns more fuel). A quick tap is a <b>tug</b> that jerks it up. Point the nose down and pull to <b>dive</b>. Hold <b>⬆ RELEASE</b> to let the line out, or hold <b>−</b> / <b>+</b> on the <b>reel</b>.',
       '🏃 Hold ◀🏃 or ▶🏃 (Q / E) to run along your rooftop (your flyer never moves on their own). Running away from the kite lifts it like a launch run; running towards it lets it drop. The string drags the kite after you.',
       '🪙 Fly through coins to collect them before the time runs out.',
       '⌨️ Keyboard: WASD steer · Q/E run · J pull · Space tug · Shift dive · L dheel. 🎮 Gamepads work too.',
@@ -2948,7 +2988,7 @@ function tutorialCard(note = '') {
   $('#go').addEventListener('click', () =>
     withCamera(() =>
       fly
-        ? void play(TUT_FLY, { tutorial: 'fly', tips: ['◀ ▶ Hold the left or right side to turn the nose', '💨 Grab the blue wind orbs: they are your air fuel', '⬇ Hold PULL to dart · tap PULL to tug up', '🧵 Spin the reel to wind line in or let it out', '🪙 Fly through 5 coins!'] })
+        ? void play(TUT_FLY, { tutorial: 'fly', tips: ['◀ ▶ Hold the left or right side to turn the nose', '💨 Grab the blue wind orbs: they are your air fuel', '⬇ Hold PULL to dart · tap PULL to tug up', '🧵 Hold the reel: − winds line in, + lets it out', '🪙 Fly through 5 coins!'] })
         : void play(TUT_CUT, { tutorial: 'cut', bot: PRACTICE_BOT, tips: ['✖️ Steer so the strings cross', '🔄 Lost the rival? Follow the red arrow', '🪚 Hold PULL to strike and saw: green ring = winning', '🧵 Keep the tension needle in the green', '⚠️ Red string = strike coming: turn the nose hard!', '✂️ Dodged? PULL again now for a clean cut', '⬆ Losing? Hold RELEASE to let line out', '🔥 Astra glowing? Tap it!'] }),
     ),
   );

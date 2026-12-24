@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyControl, newKite, stepKite, GROUND_Y, type Control } from '../src/game/physics';
+import { emptyControl, farScale, newKite, skyFill, stepKite, GROUND_Y, LINE_MAX, LINE_MIN, type Control } from '../src/game/physics';
 import { KITES } from '../src/data';
 
 const kite = KITES[0];
@@ -57,7 +57,7 @@ describe('real-kite battle controls (nose steering)', () => {
     const y0 = k.y;
     // Spin the nose round to point at the ground, then pull.
     fly(0.7, () => ({ turn: 1, dheel: true }), k);
-    const { path } = fly(0.6, (t) => ({ boost: t > 0.05 }), k);
+    const { path } = fly(0.8, (t) => ({ boost: t > 0.05 }), k);
     const minY = Math.min(...path.map((p) => p.y));
     expect(minY).toBeLessThan(y0 - 0.15);
     expect(minY).toBeGreaterThanOrEqual(GROUND_Y);
@@ -118,5 +118,79 @@ describe('battle kites fly by the simulator\'s aerodynamics', () => {
     expect(k.z).toBeGreaterThan(z0);
     expect(k.y).toBeLessThan(y0);
     expect(k.tension).toBeLessThan(0.3);
+  });
+});
+
+describe('the reel: line length and a kite flying far away', () => {
+  const B = { ground: GROUND_Y, ceiling: 0.93 };
+  const step = (k: ReturnType<typeof newKite>, w = { x: 0.3, y: 0, kmh: 16 }, ctl: Partial<Control> = {}) =>
+    stepKite(k, kite, { ...emptyControl(), turn: 0, ...ctl }, w, anchor, DT, { speed: 1, sensitivity: 1 }, B);
+
+  it('a longer line is drawn smaller (further away) and spans a bit more sky', () => {
+    expect(farScale(2.4)).toBeLessThan(farScale(1.15) * 0.6);
+    expect(farScale(0.7)).toBeGreaterThan(farScale(1.15));
+    expect(skyFill(0.7)).toBeLessThan(skyFill(1.15));
+    expect(skyFill(LINE_MAX)).toBeLessThanOrEqual(1);
+    expect(LINE_MAX * 30).toBeGreaterThanOrEqual(90);
+    expect(LINE_MIN).toBeLessThan(1.15);
+  });
+
+  it('letting line out on the reel runs it out under load: the kite goes far away and keeps flying', () => {
+    const k = newKite(anchor, 1.15);
+    for (let i = 0; i < 4 / DT; i++) step(k);
+    const y0 = k.y;
+    const z0 = k.z * (k.uk ?? 0);
+    let minY = 9;
+    let crashes = 0;
+    for (let i = 0; i < 10 / DT; i++) {
+      k.baseLen = Math.min(LINE_MAX, k.lineLen + 0.12); // holding + on the reel
+      if (step(k).crashed) crashes++;
+      minY = Math.min(minY, k.y);
+      expect(k.taut).toBeGreaterThan(0.5); // the brake keeps the line tight
+    }
+    expect(crashes).toBe(0);
+    expect(k.lineLen * 30).toBeGreaterThan(35 + 15);
+    expect(minY).toBeGreaterThan(y0 - 0.25);
+    expect(k.z * (k.uk ?? 0)).toBeGreaterThan(z0 + 10); // metres further downwind
+  });
+
+  it('a stronger wind takes line out faster', () => {
+    const run = (wx: number) => {
+      const k = newKite(anchor, 1.15);
+      const w = { x: wx, y: 0, kmh: 0 };
+      for (let i = 0; i < 4 / DT; i++) step(k, w);
+      for (let i = 0; i < 6 / DT; i++) {
+        k.baseLen = Math.min(LINE_MAX, k.lineLen + 0.12);
+        step(k, w);
+      }
+      return k.lineLen;
+    };
+    expect(run(0.6)).toBeGreaterThan(run(0.05) + 0.3);
+  });
+
+  it('winding in shortens the line quickly and brings the kite close', () => {
+    const k = newKite(anchor, 2);
+    for (let i = 0; i < 4 / DT; i++) step(k);
+    k.baseLen = 0.8;
+    for (let i = 0; i < 3 / DT; i++) step(k);
+    expect(k.lineLen).toBeLessThan(0.95);
+  });
+
+  it('a kite on a long line crosses the sky more slowly than on a short one', () => {
+    const cross = (L: number) => {
+      const k = newKite(anchor, L);
+      for (let i = 0; i < 3 / DT; i++) step(k);
+      const x0 = k.x;
+      for (let i = 0; i < 1.2 / DT; i++) step(k, undefined, { turn: 1 });
+      let s = 0;
+      for (let i = 0; i < 1 / DT; i++) {
+        const px = k.x;
+        const py = k.y;
+        step(k);
+        s += Math.hypot(k.x - px, k.y - py);
+      }
+      return s + 0 * x0;
+    };
+    expect(cross(2.6)).toBeLessThan(cross(0.8));
   });
 });

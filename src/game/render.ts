@@ -557,12 +557,14 @@ export function drawCloud(ctx: CanvasRenderingContext2D, x: number, y: number, r
   ctx.fill();
 }
 
-export function drawString(ctx: CanvasRenderingContext2D, ax: number, ay: number, kx: number, ky: number, tension: number, color = 'rgba(255,255,255,0.9)', width = 1.5, opts: { slack?: boolean; windX?: number; glow?: string } = {}) {
+export function drawString(ctx: CanvasRenderingContext2D, ax: number, ay: number, kx: number, ky: number, tension: number, color = 'rgba(255,255,255,0.9)', width = 1.5, opts: { slack?: boolean; windX?: number; glow?: string; far?: number } = {}) {
   const mx = (ax + kx) / 2;
   const my = (ay + ky) / 2;
   const len = Math.hypot(kx - ax, ky - ay);
-  // A loose line hangs in a deep curve and is blown downwind; a taut one is almost straight.
-  const sag = len * (opts.slack ? 0.3 : 0.18) * (1 - Math.min(1, tension) * (opts.slack ? 0.4 : 1));
+  // A loose line hangs in a deep curve and is blown downwind; a taut one is almost
+  // straight. A long line (far, in screen units of real length) sags more.
+  const longK = Math.min(1.8, Math.sqrt(Math.max(0.5, (opts.far ?? 1.15) / 1.15)));
+  const sag = len * (opts.slack ? 0.3 : 0.18) * longK * (1 - Math.min(1, tension) * (opts.slack ? 0.4 : 0.92));
   const drift = (opts.windX ?? 0) * len * 0.25;
   ctx.save();
   if (opts.glow) {
