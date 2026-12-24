@@ -13,6 +13,22 @@ export const inGamoria = params.get('embed') === '1' && window.parent !== window
 /** The Gamoria player's display name, if signed in there. */
 export const gamoriaName = inGamoria ? (params.get('name') ?? '').trim().slice(0, 16) : '';
 
+/**
+ * An AI rival picked on Gamoria (?rival=Name&rskill=0.6&rav=🧔&rstyle=aggressive).
+ * The game opens straight into a duel against them. They are computer players
+ * and the game always says so.
+ */
+export const gamoriaRival = (() => {
+  if (!inGamoria) return null;
+  const name = (params.get('rival') ?? '').replace(/[<>&"']/g, '').trim().slice(0, 18);
+  if (!name) return null;
+  const skill = Math.min(0.9, Math.max(0.2, Number(params.get('rskill')) || 0.5));
+  const avatar = [...(params.get('rav') ?? '🤖')].slice(0, 2).join('') || '🤖';
+  const st = params.get('rstyle');
+  const style = st === 'aggressive' || st === 'defensive' || st === 'tactical' ? st : 'tactical';
+  return { name, skill, avatar, style } as const;
+})();
+
 /** Gamoria's per-game score limit for KiteVerse (keep in step with games.js and firestore.rules). */
 export const MAX_SCORE = 20000;
 

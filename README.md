@@ -161,6 +161,7 @@ npm run build:gamoria -- ../gamoria
 - it reports each finished battle, arena duel, Friend Battle, wild-kite catch and simulator flight as a Gamoria score (at most 20,000)
 - it fills in the player's Gamoria name on first run
 - it skips the offline service worker
+- opened to fight one of Gamoria's AI rivals (`?rival=Name&rskill=0.6&rav=🧔&rstyle=aggressive`), it goes straight into a kite duel against that computer player, named "Name (AI)"
 
 Opened any other way (the APK, a direct link), the bridge does nothing.
 

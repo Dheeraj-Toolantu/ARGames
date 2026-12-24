@@ -26,7 +26,7 @@ import type { NetLink } from './game/engine';
 import { Nearby, cellsFor, fuzz, newSessionId, relayTransport, type NearbyMsg, type NearbyPlayer } from './net/nearby';
 import { FIREBASE_CONFIG } from './net/firebase-config';
 import { openSimulator, simPrefs, saveSimPrefs } from './sim/screens';
-import { inGamoria, gamoriaName, reportScore, catchPoints } from './platform';
+import { inGamoria, gamoriaName, gamoriaRival, reportScore, catchPoints } from './platform';
 
 // ---------------------------------------------------------------- state
 
@@ -153,7 +153,7 @@ function splash() {
         <div class="title-xl">KITE<br/>VERSE</div>
         <div class="tagline">Fly • Fight • Catch</div>
       </div>
-      <button class="btn" id="start" data-click>Start Game ▶</button>
+      <button class="btn" id="start" data-click>${gamoriaRival ? `Fight ${esc(gamoriaRival.name)} (AI rival) ▶` : 'Start Game ▶'}</button>
       <div class="features">
         <span class="pill">📷 Fly in your real sky</span><span class="pill">🌤️ Or play anywhere</span>
         <span class="pill">✂️ Cut rival kites</span><span class="pill">🤝 Battle friends</span>
@@ -217,9 +217,25 @@ function modeChoice() {
   );
 }
 
+let rivalUsed = false;
 function afterSignIn() {
+  // Opened from Gamoria to fight one of its AI rivals: go straight to that duel.
+  if (gamoriaRival && !rivalUsed) {
+    rivalUsed = true;
+    return rivalBattle();
+  }
   if (S.save.tutorial === 'fly' || S.save.tutorial === 'cut') tutorialCard();
   else home();
+}
+
+/** A duel against the Gamoria AI rival named in the link (a computer player). */
+function rivalBattle() {
+  const r = gamoriaRival!;
+  const kites = ['ruby', 'sapphire', 'sunflower', 'royal'];
+  const bot: BotDef = { name: `${r.name} (AI)`, avatar: r.avatar, kite: kites[[...r.name].reduce((a, c) => a + c.charCodeAt(0), 0) % kites.length], skill: r.skill };
+  const L: LevelDef = { ...LEVELS[2], id: 0, title: `vs ${r.name}`, subtitle: 'Gamoria AI rival', duration: 75, bots: [bot], reward: 0 };
+  toast(`🤖 ${r.name} is a Gamoria AI rival. Cut their string!`, 3500);
+  withCamera(() => void play(L, { bot, quick: true, botStyle: r.style }));
 }
 
 // ---------------------------------------------------------------- home
