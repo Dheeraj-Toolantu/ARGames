@@ -147,11 +147,11 @@ const speciesImg = (id: string, size = 80) => kiteImg('s:' + id, size);
 function splash() {
   show(`
     <div class="splash">
-      <div class="brand">🪁 Kite<span class="y">Verse</span></div>
+      <div class="brand">🪁 <span>Kite<span class="y">Verse</span></span></div>
       <img class="kite-hero" src="${kiteImg('rainbow', 200)}" alt="" />
       <div>
         <div class="title-xl">KITE<br/>VERSE</div>
-        <div class="tagline">Fly • Fight • Collect</div>
+        <div class="tagline">Fly • Fight • Catch</div>
       </div>
       <button class="btn" id="start" data-click>Start Game ▶</button>
       <div class="features">
@@ -166,7 +166,7 @@ function signIn() {
   let avatar = S.save.avatar;
   show(`
     <div class="stack center" style="padding-top:6vh">
-      <div class="brand" style="justify-content:center">🪁 Kite<span class="y">Verse</span></div>
+      <div class="brand" style="justify-content:center">🪁 <span>Kite<span class="y">Verse</span></span></div>
       <h2>Welcome!</h2>
       <p class="muted">Pick a player name and avatar. Your progress is saved on this device.</p>
       <input class="field" id="name" maxlength="16" placeholder="Your player name" value="${esc(S.save.name || gamoriaName)}" autocomplete="nickname" />
