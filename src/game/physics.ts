@@ -231,6 +231,8 @@ export function angleDiff(a: number, b: number): number {
 export const UNIT_M = 30;
 const DEG = Math.PI / 180;
 const FIGHTER = PROFILES.find((p) => p.id === 'fighter')!;
+/** The simulator's first kite: balanced and forgiving. Battle kites handle like it. */
+const PATANG = PROFILES.find((p) => p.id === 'patang')!;
 
 /** Fighting line (manja): thin glass-coated cotton, about 0.4 g per metre. */
 const LINE_KG_PER_M = 0.0004;
@@ -250,8 +252,13 @@ export function battleProfile(s: KiteStats): KiteProfile {
     bridleDeg: BATTLE_TUNE.bridle,
     area: FIGHTER.area * (0.85 + 0.3 * s.lift),
     clK: FIGHTER.clK * (0.9 + 0.25 * s.lift),
-    turnRate: FIGHTER.turnRate * (0.75 + 0.6 * s.agility),
-    stability: FIGHTER.stability + 1.1 * s.stability,
+    // Handling: the simulator's Diamond Patang (the kite it starts you on), a
+    // little quicker on an agile kite, steadier on a stable one. Its nose turns
+    // smoothly and swings back up by itself, so the kite flies calmly where you
+    // point it instead of whipping round.
+    turnRate: PATANG.turnRate * (0.9 + 0.7 * s.agility),
+    turnLag: PATANG.turnLag * (1.1 - 0.4 * s.agility),
+    stability: PATANG.stability + 0.5 + 0.8 * s.stability,
   };
 }
 
@@ -445,10 +452,16 @@ export function stepKite(
   const looseK = 0.3 + 0.7 * b.taut;
   // Turning needs airflow over the sail, but a sail with no load on its line
   // pivots freely (that is how a patang is turned: ease off, let it spin).
-  const spinAir = b.taut * airK + (1 - b.taut) * 1.6;
-  let cmd = tIn * P.turnRate * spinAir * mods.speed * mods.sensitivity * th.turn * dmg.turn * 1.25;
-  // Stability rights the nose (it swings back up); a slack line loses it.
-  if (Math.abs(tIn) < 0.02) cmd += -P.stability * Math.min(airSpeed / 5, 1.6) * looseK * Math.sin(b.heading);
+  // Steering the nose on a held line works as in the simulator: by the airflow alone.
+  const simLike = noseMode && !b.slack;
+  const spinAir = simLike ? airK : b.taut * airK + (1 - b.taut) * 1.6;
+  let cmd = tIn * P.turnRate * spinAir * mods.speed * mods.sensitivity * th.turn * dmg.turn;
+  // Stability rights the nose (it swings back up), as in the simulator: all the
+  // time, so holding a turn leans the kite over and it drifts that way, and only
+  // a long hold brings it right round. Steering, it pulls a little less (a
+  // fighter can still loop); a slack line loses it, so a patang eased off spins.
+  // (Point-to-steer, used by rivals and fingertip tracking, flies to its point.)
+  cmd += -P.stability * Math.min(airSpeed / 5, 1.6) * looseK * Math.sin(b.heading) * (Math.abs(tIn) < 0.02 || simLike ? 1 : noseMode ? 0.7 : 0);
   // Turbulence, a damaged sail and rough air above buildings knock the nose about
   // (deterministic, so both phones in a Friend Battle see the same thing).
   const shake = dmg.wobble * Math.sin(b.age * 7.3) * Math.sin(b.age * 2.1 + 1) + rough * (1.3 - s.stability) * Math.sin(b.age * 11 + b.x * 40);

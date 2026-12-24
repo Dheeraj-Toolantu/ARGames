@@ -201,13 +201,15 @@ export const wrapC = (d: number) => d - WORLD_C * Math.round(d / WORLD_C);
 const RUN = 0.5;
 /** Nose swing (radians per second) that counts as a quick turn. */
 /** Nose swing (rad/s) that counts as a quick turn, if it starts suddenly. */
-const QUICK_TURN_RATE = 2.9;
+// Battle kites turn like the simulator's patang (about 1.2–2.5 rad/s flat out),
+// so a hard turn from steady flight is a quick turn.
+const QUICK_TURN_RATE = 1.15;
 /** How far the reel can wind the line in and let it out (view heights). */
 export { LINE_MIN, LINE_MAX };
 /** Each fighting style's line length for an AI rival (×30 = metres). */
 const BOT_LINE: Record<Style, number> = { aggressive: 0.95, tactical: 1.2, defensive: 1.5 };
 /** The swing must build up within this long (circling round and round is not a quick turn). */
-const QUICK_TURN_WINDOW = 0.3;
+const QUICK_TURN_WINDOW = 0.5;
 const DUEL_EVENTS: DuelEvent[] = ['clean-cut', 'rushed-cut', 'strike-hit', 'strike-dodged', 'dodged', 'strike-start'];
 const isDuelEvent = (e: unknown): e is DuelEvent => DUEL_EVENTS.includes(e as DuelEvent);
 const KITE_RADIUS = 0.055;
@@ -539,6 +541,11 @@ export class Game {
     this.tiltIn = clamp(v, -1, 1);
   }
   private tiltIn = 0;
+  /** Eased steering (see gatherControl). */
+  private turnS = 0;
+  private wantPrev = 0;
+  /** When the player last flicked the steering hard over. */
+  private flickT = -9;
   private tiltS = 0;
 
   setTurn(v: number) {
@@ -808,7 +815,15 @@ export class Game {
     // so it nudges the nose instead of jerking it.
     const tilt = Math.abs(this.tiltIn) > 0.08 ? this.tiltIn : 0;
     this.tiltS += clamp(tilt - this.tiltS, -0.1, 0.1);
-    c.turn = clamp(this.turnIn + this.tiltS + (K('arrowright', 'd') ? 1 : 0) - (K('arrowleft', 'a') ? 1 : 0), -1, 1);
+    // Like the simulator, the steering is eased in (about 1/6 s to full), so a
+    // tap is a nudge and a hold a smooth, steady turn.
+    const want = clamp(this.turnIn + this.tiltS + (K('arrowright', 'd') ? 1 : 0) - (K('arrowleft', 'a') ? 1 : 0), -1, 1);
+    // A sudden hard steer (from level, or the other way) is how you quick-turn out of a strike.
+    if (Math.abs(want) > 0.85 && (Math.abs(this.wantPrev) < 0.3 || Math.sign(want) !== Math.sign(this.wantPrev))) this.flickT = this.t;
+    this.wantPrev = want;
+    this.turnS += clamp(want - this.turnS, -0.1, 0.1);
+    if (Math.abs(this.turnS) < 0.01 && want === 0) this.turnS = 0;
+    c.turn = this.turnS;
     this.reelKeys = (K('arrowup', 'w') ? 1 : 0) - (K('arrowdown', 's') ? 1 : 0);
     if (Math.abs(this.stick.x) + Math.abs(this.stick.y) > 0.01) {
       c.turn = undefined;
@@ -1128,8 +1143,13 @@ export class Game {
       brain.dodgeIn -= dt;
       if (brain.dodgeIn <= 0) this.quickTurn('b', bot, bf);
     }
+    // Like a careful flyer: never aim too near the ground, and when low with the
+    // nose pointing down, turn up first (a patang's nose takes a moment to come round).
+    const gnd = this.bounds().ground;
+    const aimY = Math.max(brain.aim.y, gnd + 0.3);
+    const lowDown = bot.y < gnd + 0.28 && Math.cos(bot.heading) < 0.2;
     const ctl: Control = {
-      target: { x: brain.aim.x, y: brain.aim.y },
+      target: lowDown ? { x: bot.x, y: bot.y + 0.6 } : { x: brain.aim.x, y: aimY },
       steerX: 0,
       steerY: 0,
       jump: bot.y < this.cy + 0.3 && this.rng() < 0.08,
@@ -1183,9 +1203,11 @@ export class Game {
     tr.rate += (Math.abs(d) / dt - tr.rate) * Math.min(1, dt * 12);
     // Remember when the nose was last steady or swinging the other way.
     const dir = Math.sign(d);
-    if (tr.rate < 1.2 || (dir !== 0 && dir !== tr.dir)) tr.calm = this.t;
+    if (tr.rate < 0.55 || (dir !== 0 && dir !== tr.dir)) tr.calm = this.t;
     if (dir !== 0) tr.dir = dir;
-    if (tr.rate > QUICK_TURN_RATE && this.t - tr.calm < QUICK_TURN_WINDOW && tr.cd <= 0 && k.crashed <= 0) {
+    // (Your flick of the steering counts once the nose has started to swing.)
+    const flick = who === 'p' && this.t - this.flickT < 0.35 && tr.rate > 0.6;
+    if ((flick || (tr.rate > QUICK_TURN_RATE && this.t - tr.calm < QUICK_TURN_WINDOW)) && tr.cd <= 0 && k.crashed <= 0) {
       this.quickTurn(who, k, f);
       if (who === 'p' && this.bf && this.bf.strike > 0) this.floatText(k.x, k.y + 0.08, '↺ Quick turn!', '#a0e7ff');
     }
@@ -1939,7 +1961,8 @@ export class Game {
       drawItem(ctx, it.type, this.sx(it.x), this.sy(it.y + bob), it.r * H, this.t + it.phase, fade);
     }
 
-    const size = H * 0.06;
+    // About the size the simulator shows a kite this far out (smaller on a longer line).
+    const size = H * 0.047;
     const pa = this.playerAnchor();
     // Strings
     if (this.endResult?.reason !== 'was-cut') {

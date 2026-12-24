@@ -30,9 +30,11 @@ describe('real-kite battle controls (nose steering)', () => {
     const k0 = newKite(anchor, 1.15);
     fly(3, () => ({}), k0);
     const x0 = k0.x;
-    const { k, path } = fly(0.5, () => ({ turn: 1, boost: true }), k0);
+    // As in the simulator, a held turn leans the kite over (it doesn't spin round)
+    // and it drifts that way while you hold it.
+    const { k, path } = fly(1.3, () => ({ turn: 1, boost: true }), k0);
     expect(path[path.length - 1].h).toBeGreaterThan(0.6); // nose now points right
-    fly(0.8, () => ({ boost: true }), k);
+    expect(path[path.length - 1].h).toBeLessThan(1.7); // leaning, not looping
     expect(k.x).toBeGreaterThan(x0 + 0.1); // it flew to the right
   });
 
@@ -56,7 +58,7 @@ describe('real-kite battle controls (nose steering)', () => {
     fly(4, () => ({}), k);
     const y0 = k.y;
     // Spin the nose round to point at the ground, then pull.
-    fly(0.7, () => ({ turn: 1, dheel: true }), k);
+    fly(1.2, () => ({ turn: 1, dheel: true }), k);
     const { path } = fly(0.8, (t) => ({ boost: t > 0.05 }), k);
     const minY = Math.min(...path.map((p) => p.y));
     expect(minY).toBeLessThan(y0 - 0.15);
