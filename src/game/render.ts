@@ -27,6 +27,8 @@ export interface View {
   horizon?: number;
   /** Compass marks on the ground (only useful in the 360° sky). */
   compass?: boolean;
+  /** Scales the height of hills, buildings and trees (the simulator's wider sky). */
+  hScale?: number;
 }
 
 const wrapTo = (d: number, C: number) => d - C * Math.round(d / C);
@@ -302,16 +304,17 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
   const base = h * (view.horizon ?? 0.86);
   const unit = w / view.span;
   const sgn = bd.mirror ? -1 : 1;
+  const hh = h * (view.hScale ?? 1);
 
   // Two ranges of hills behind the city, fading into the haze.
   for (const layer of [0, 1] as const) {
-    const top = layer === 0 ? h * 0.19 : h * 0.1;
+    const top = layer === 0 ? hh * 0.19 : hh * 0.1;
     const step = Math.max(4, Math.round(w / 140));
     ctx.beginPath();
     ctx.moveTo(0, base);
     for (let sx = 0; sx <= w + step; sx += step) {
       const wx = view.cx + (sx / w - 0.5) * view.span;
-      ctx.lineTo(sx, base - top * hillAt(bd, layer, sgn * wx) - h * 0.01);
+      ctx.lineTo(sx, base - top * hillAt(bd, layer, sgn * wx) - hh * 0.01);
     }
     ctx.lineTo(w, base);
     ctx.closePath();
@@ -332,7 +335,7 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
     if (bxl == null) continue;
     const bx = bxl;
     const bw = b.w * unit;
-    const bh = b.h * h;
+    const bh = b.h * hh;
     const col = b.hue > 0.5 ? th.far : th.near;
     const body = ctx.createLinearGradient(0, base - bh, 0, base);
     body.addColorStop(0, shade(col, 0.12));
@@ -375,7 +378,7 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
       const mid = bx + bw / 2;
       const dir = mid < w / 2 ? 1 : -1;
       const dx = dir * Math.min(bw * 0.5, bw * 0.12 + (Math.abs(mid - w / 2) / w) * bw * 0.8);
-      const dy = -Math.min(bw * 0.28, h * 0.012);
+      const dy = -Math.min(bw * 0.28, hh * 0.012);
       const top = base - bh;
       const xe = dir > 0 ? bx + bw : bx;
       const sideG = ctx.createLinearGradient(xe, 0, xe + dx, 0);
@@ -429,20 +432,20 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
       ctx.fill();
     } else {
       // Windows: a grid, some lit.
-      const rows = Math.floor(bh / (h * 0.022));
+      const rows = Math.floor(bh / (hh * 0.022));
       for (let i = 1; i < rows; i++) {
         for (let j = 0; j < 3; j++) {
           const lit = ((i * 7 + j * 13 + Math.floor(b.hue * 97)) % 9) < (th.lights ? 5 : 2);
           ctx.fillStyle = lit ? (th.lights ? 'rgba(255,214,120,0.85)' : 'rgba(255,250,225,0.45)') : 'rgba(20,30,55,0.28)';
-          ctx.fillRect(bx + bw * (0.15 + j * 0.28), base - bh + i * h * 0.022, bw * 0.15, h * 0.009);
+          ctx.fillRect(bx + bw * (0.15 + j * 0.28), base - bh + i * hh * 0.022, bw * 0.15, hh * 0.009);
         }
       }
       // Rooftop: a parapet, and a water tank or an antenna on some.
       ctx.fillStyle = shade(col, -0.25);
-      ctx.fillRect(bx - 1, base - bh, bw + 2, Math.max(1.5, h * 0.004));
+      ctx.fillRect(bx - 1, base - bh, bw + 2, Math.max(1.5, hh * 0.004));
       const roof = Math.floor(b.hue * 10) % 3;
-      if (roof === 0) ctx.fillRect(bx + bw * 0.6, base - bh - h * 0.014, bw * 0.24, h * 0.014);
-      else if (roof === 1) ctx.fillRect(bx + bw * 0.3, base - bh - h * 0.03, 1.5, h * 0.03);
+      if (roof === 0) ctx.fillRect(bx + bw * 0.6, base - bh - hh * 0.014, bw * 0.24, hh * 0.014);
+      else if (roof === 1) ctx.fillRect(bx + bw * 0.3, base - bh - hh * 0.03, 1.5, hh * 0.03);
     }
     // Light falls across the front face from the sun's side.
     const lg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
@@ -452,11 +455,11 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
     ctx.fillRect(bx, base - bh, bw, bh);
   }
   // Atmospheric depth: the bottom of the skyline melts into the haze.
-  const mist = ctx.createLinearGradient(0, base - h * 0.12, 0, base);
+  const mist = ctx.createLinearGradient(0, base - hh * 0.12, 0, base);
   mist.addColorStop(0, th.haze + '00');
   mist.addColorStop(1, th.haze + '66');
   ctx.fillStyle = mist;
-  ctx.fillRect(0, base - h * 0.12, w, h * 0.12);
+  ctx.fillRect(0, base - hh * 0.12, w, hh * 0.12);
 
   // Ground: grass with mown stripes running away from you.
   const gg = ctx.createLinearGradient(0, base, 0, h);
@@ -502,24 +505,24 @@ export function drawGround2D(ctx: CanvasRenderingContext2D, w: number, h: number
   // Trees in front of the skyline: shaded canopies, lit from above.
   const leaf = theme === 'festival' ? ['#3c5236', '#1f2c1c'] : ['#4fa356', '#1f5f2b'];
   for (const t of bd.trees) {
-    const tx = px(view, w, t.x, t.r * h * 2);
+    const tx = px(view, w, t.x, t.r * hh * 2);
     if (tx == null) continue;
-    const r = t.r * h;
-    const cy = base - t.h * h * 0.7;
+    const r = t.r * hh;
+    const cy = base - t.h * hh * 0.7;
     ctx.fillStyle = 'rgba(0,0,0,0.18)';
     ctx.beginPath();
-    ctx.ellipse(tx, base + h * 0.004, r * 1.2, r * 0.18, 0, 0, Math.PI * 2);
+    ctx.ellipse(tx, base + hh * 0.004, r * 1.2, r * 0.18, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#5b3a22';
-    ctx.fillRect(tx - h * 0.004, base - t.h * h * 0.6, h * 0.008, t.h * h * 0.6);
+    ctx.fillRect(tx - hh * 0.004, base - t.h * hh * 0.6, hh * 0.008, t.h * hh * 0.6);
     const cg = ctx.createLinearGradient(0, cy - r, 0, cy + r);
     cg.addColorStop(0, leaf[0]);
     cg.addColorStop(1, leaf[1]);
     ctx.fillStyle = cg;
     ctx.beginPath();
     ctx.arc(tx, cy, r, 0, Math.PI * 2);
-    ctx.arc(tx - r * 0.6, base - t.h * h * 0.5, r * 0.7, 0, Math.PI * 2);
-    ctx.arc(tx + r * 0.6, base - t.h * h * 0.5, r * 0.7, 0, Math.PI * 2);
+    ctx.arc(tx - r * 0.6, base - t.h * hh * 0.5, r * 0.7, 0, Math.PI * 2);
+    ctx.arc(tx + r * 0.6, base - t.h * hh * 0.5, r * 0.7, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = 'rgba(255,255,220,0.16)';
     ctx.beginPath();

@@ -6,6 +6,9 @@ import type { Ring, EnvId } from './lessons';
 import type { WindField } from './windfield';
 import { type V3, add, dot, len, madd, norm, scale, sub, v3 } from './vec';
 import { BUILDING, VEGETATION, type SceneResult } from '../ar/scene';
+import { drawGround2D, drawSky2D, makeBackdrop, type Backdrop } from '../game/render';
+import { drawFlyer, lookFor, type FlyerLook } from '../game/flyer';
+import type { Theme } from '../data';
 
 /**
  * Perspective renderer for the simulator (3D and AR). Canvas 2D only, so it
@@ -43,7 +46,18 @@ export interface FrameInput {
   /** 0 low, 1 medium, 2 high. */
   quality: number;
   showPlayer: boolean;
+  /** How the flyer looks (from the player's avatar). */
+  flyer?: FlyerLook;
+  /** This frame's controls, to pose the flyer. */
+  input?: { steer: number; reel: number };
+  /** 0..1 just after a sharp pull. */
+  tug?: number;
 }
+
+/** Which battle backdrop each place uses. */
+const ENV_THEME: Record<EnvId, Theme> = { meadow: 'battle', park: 'morning', beach: 'windy', rooftop: 'city' };
+const PANO_C = 4;
+const DEFAULT_FLYER = lookFor('🧑', 'You', '#e8743b', '#ff3b3b');
 
 interface Particle {
   p: V3;
@@ -89,6 +103,7 @@ export class Renderer {
   particles: Particle[] = [];
   private trail: V3[] = [];
   private rng = hash('wind');
+  private bd: Backdrop | null = null;
 
   draw(ctx: CanvasRenderingContext2D, f: FrameInput) {
     const { cam } = f;
@@ -110,7 +125,7 @@ export class Renderer {
     }
     for (const o of f.others ?? []) items.push({ z: depth(o.sim.p), draw: () => this.drawKiteAndLine(ctx, cam, o.sim, o.look, f, false) });
     items.push({ z: depth(f.sim.p), draw: () => this.drawKiteAndLine(ctx, cam, f.sim, f.look, f, true) });
-    if (f.showPlayer && !f.ar) items.push({ z: depth(f.sim.anchor), draw: () => this.drawPlayer(ctx, cam, f.sim) });
+    if (f.showPlayer && !f.ar) items.push({ z: depth(f.sim.anchor) - 0.5, draw: () => this.drawPlayer(ctx, cam, f.sim, f) });
     items.sort((a, b) => b.z - a.z);
     for (const it of items) it.draw();
     this.drawWind(ctx, f);
@@ -119,6 +134,11 @@ export class Renderer {
 
   // ------------------------------------------------------------- sky & ground
 
+  /**
+   * The same painted world as the kite battles: sky, sun, clouds and birds, the
+   * hills and city skyline with its landmarks, trees and the field. It is a 360°
+   * panorama, so it pans as the camera turns and the horizon follows its tilt.
+   */
   private drawBackground(ctx: CanvasRenderingContext2D, f: FrameInput) {
     const { cam } = f;
     const e = ENV[f.env];
@@ -126,56 +146,28 @@ export class Renderer {
     const flat = norm(v3(cam.fwd.x, 0, cam.fwd.z), v3(0, 0, 1));
     const hz = project(cam, add(cam.pos, scale(flat, 1e5)));
     const horizon = hz ? hz.y : cam.fwd.y > 0 ? h * 1.2 : -h * 0.2;
-    const sky = ctx.createLinearGradient(0, horizon - h * 1.1, 0, horizon);
-    sky.addColorStop(0, e.sky[0]);
-    sky.addColorStop(0.62, e.sky[1]);
-    sky.addColorStop(1, e.sky[2]);
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, Math.max(0, Math.min(h, horizon + 2)));
-    // Sun and glow.
-    const sp = project(cam, add(cam.pos, scale(SUN_DIR, 1e4)));
-    if (sp) {
-      const g = ctx.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, h * 0.55);
-      g.addColorStop(0, 'rgba(255,240,200,0.75)');
-      g.addColorStop(0.15, 'rgba(255,200,130,0.35)');
-      g.addColorStop(1, 'rgba(255,170,90,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = e.sun;
-      ctx.beginPath();
-      ctx.arc(sp.x, sp.y, Math.max(6, cam.f * 0.012), 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Soft clouds, fixed in the world far away.
-    const cr = hash('clouds' + f.env);
-    for (let i = 0; i < 7; i++) {
-      const a = -1.3 + i * 0.45 + cr() * 0.2;
-      const el = 0.12 + cr() * 0.25;
-      const dir = norm(v3(Math.sin(a), el, Math.cos(a)));
-      const drift = f.t * 0.004;
-      const p = project(cam, add(cam.pos, scale(norm(v3(dir.x + drift, dir.y, dir.z)), 800)));
-      if (!p) continue;
-      const r = 60 * p.s * (0.7 + cr());
-      ctx.fillStyle = 'rgba(255,236,220,0.5)';
-      for (let k = 0; k < 4; k++) {
-        ctx.beginPath();
-        ctx.ellipse(p.x + (k - 1.5) * r * 0.6, p.y + Math.sin(k * 2.1) * r * 0.12, r * 0.55, r * 0.26, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
+    const theme = ENV_THEME[f.env];
+    this.bd ??= makeBackdrop(20260, PANO_C, true);
+    const yaw = Math.atan2(cam.fwd.x, cam.fwd.z);
+    const hfov = 2 * Math.atan(w / (2 * cam.f));
+    const view = { cx: (yaw / (2 * Math.PI)) * PANO_C, span: (hfov / (2 * Math.PI)) * PANO_C, C: PANO_C, horizon: horizon / h, compass: false, hScale: 0.42 };
+    const windX = f.wind.cfg.speedKmh / 60;
+    drawSky2D(ctx, w, h, theme, this.bd, f.t, windX, view);
     if (horizon >= h) return;
-    // Far scenery band on the horizon.
-    this.drawFar(ctx, cam, f.env, horizon);
-    // Ground.
+    drawGround2D(ctx, w, h, theme, this.bd, view);
     const gy = Math.max(0, horizon);
-    const gr = ctx.createLinearGradient(0, gy, 0, h);
-    gr.addColorStop(0, e.haze);
-    gr.addColorStop(0.08, e.ground[0]);
-    gr.addColorStop(1, e.ground[1]);
-    ctx.fillStyle = gr;
-    ctx.fillRect(0, gy, w, h - gy);
-    // Mowing stripes / sand ripples / rooftop tiles give a sense of depth.
-    const stripe = f.env === 'rooftop' ? 'rgba(0,0,0,0.07)' : f.env === 'beach' ? 'rgba(160,120,60,0.08)' : 'rgba(30,60,10,0.10)';
+    if (f.env === 'beach' || f.env === 'rooftop') {
+      // Sand or a concrete roof under your feet.
+      const gr = ctx.createLinearGradient(0, gy, 0, h);
+      gr.addColorStop(0, e.haze);
+      gr.addColorStop(0.08, e.ground[0]);
+      gr.addColorStop(1, e.ground[1]);
+      ctx.fillStyle = gr;
+      ctx.fillRect(0, gy, w, h - gy);
+    }
+    if (f.env === 'beach') this.drawFar(ctx, cam, f.env, horizon);
+    // Mowing stripes / sand ripples / rooftop tiles, in true 3D, give a sense of depth.
+    const stripe = f.env === 'rooftop' ? 'rgba(0,0,0,0.07)' : f.env === 'beach' ? 'rgba(160,120,60,0.08)' : 'rgba(30,60,10,0.08)';
     ctx.fillStyle = stripe;
     for (let z = -6; z < 220; z += 12) {
       const q = [v3(-160, 0, z), v3(160, 0, z), v3(160, 0, z + 6), v3(-160, 0, z + 6)].map((p) => project(cam, p));
@@ -513,55 +505,46 @@ export class Renderer {
 
   // ------------------------------------------------------------- player
 
-  private drawPlayer(ctx: CanvasRenderingContext2D, cam: Cam, sim: KiteSim) {
-    const feet = project(cam, v3(sim.anchor.x, 0, sim.anchor.z + 0.3));
-    const head = project(cam, v3(sim.anchor.x, 1.65, sim.anchor.z + 0.3));
-    if (!feet || !head) return;
-    const s = feet.s;
-    const x = feet.x;
-    const H = feet.y - head.y;
-    ctx.save();
-    // Shadow.
-    ctx.fillStyle = 'rgba(0,0,0,0.25)';
-    ctx.beginPath();
-    ctx.ellipse(x, feet.y, 0.45 * s, 0.12 * s, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Legs.
-    ctx.fillStyle = '#2b3a55';
-    ctx.fillRect(x - 0.17 * s, feet.y - H * 0.47, 0.14 * s, H * 0.47);
-    ctx.fillRect(x + 0.03 * s, feet.y - H * 0.47, 0.14 * s, H * 0.47);
-    // Body (back view), a kurta-style shirt.
-    ctx.fillStyle = '#e8743b';
-    roundRect(ctx, x - 0.24 * s, feet.y - H * 0.84, 0.48 * s, H * 0.42, 0.08 * s);
-    ctx.fill();
-    // Arms up, holding the line and the reel.
+  /** The flyer: the same jointed, shaded character as in the battles, posed by the simulation. */
+  private drawPlayer(ctx: CanvasRenderingContext2D, cam: Cam, sim: KiteSim, f: FrameInput) {
+    const feet = project(cam, v3(sim.anchor.x, 0, sim.anchor.z));
+    const top = project(cam, v3(sim.anchor.x, 1.72, sim.anchor.z));
     const hand = project(cam, sim.anchor);
-    ctx.strokeStyle = '#c98b5e';
-    ctx.lineWidth = Math.max(2, 0.09 * s);
-    ctx.lineCap = 'round';
-    if (hand) {
-      ctx.beginPath();
-      ctx.moveTo(x - 0.2 * s, feet.y - H * 0.78);
-      ctx.lineTo(hand.x - 0.08 * s, hand.y + 0.05 * s);
-      ctx.moveTo(x + 0.2 * s, feet.y - H * 0.78);
-      ctx.lineTo(hand.x + 0.18 * s, hand.y + 0.25 * s);
-      ctx.stroke();
-      // Reel (charkhi) in the other hand.
-      ctx.fillStyle = '#b5651d';
-      ctx.beginPath();
-      ctx.arc(hand.x + 0.2 * s, hand.y + 0.28 * s, 0.1 * s, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Head and hair.
-    ctx.fillStyle = '#c98b5e';
+    if (!feet || !top || !hand) return;
+    const S = (feet.y - top.y) / 2.5;
+    if (S < 2) return;
+    // The arm reaches along the line, a few metres out.
+    const pts = sim.line.pts;
+    const along = pts.length > 3 ? pts[Math.min(pts.length - 1, 2)].p : sim.p;
+    const aim = project(cam, along) ?? project(cam, sim.p) ?? { x: hand.x, y: hand.y - S * 3 };
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
     ctx.beginPath();
-    ctx.arc(x, head.y + 0.12 * s, 0.13 * s, 0, Math.PI * 2);
+    ctx.ellipse(feet.x, feet.y, S * 0.9, S * 0.22, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#1e1a18';
+    const reel = f.input?.reel ?? 0;
+    const down = sim.phase === 'ready' || sim.phase === 'landed' || sim.phase === 'crashed' || sim.phase === 'free';
+    const look = f.flyer ?? DEFAULT_FLYER;
+    const out = drawFlyer(ctx, feet.x, feet.y, S, look, {
+      run: 0,
+      kx: aim.x,
+      ky: aim.y,
+      pull: reel < -0.2 && !down,
+      slack: reel > 0.2,
+      tug: f.tug ?? 0,
+      strike: false,
+      guard: sim.phase === 'entangled',
+      evade: false,
+      hurt: 0,
+      down,
+      t: f.t,
+    });
+    // The string runs from the flyer's hand into the simulated line.
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = Math.max(1.2, S * 0.012);
     ctx.beginPath();
-    ctx.arc(x, head.y + 0.09 * s, 0.13 * s, Math.PI, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    ctx.moveTo(out.x, out.y);
+    ctx.lineTo(aim.x, aim.y);
+    ctx.stroke();
   }
 
   // ------------------------------------------------------------- wind streaks

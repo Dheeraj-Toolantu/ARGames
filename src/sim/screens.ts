@@ -30,6 +30,12 @@ export interface SimAppHost {
   video(): HTMLVideoElement | null;
   stopCamera(): void;
   requestMotion(): Promise<void>;
+  /** The player's avatar emoji and name (for the flyer on the field). */
+  player(): { avatar: string; name: string };
+  /** The app's one Settings screen; back returns to the given screen. */
+  openSettings(back: () => void): void;
+  /** The same Settings panel on top of a paused flight. */
+  settingsOverlay(parent: HTMLElement, onClose: () => void): void;
 }
 
 let H: SimAppHost;
@@ -42,9 +48,18 @@ const stars = (n: number) => '★'.repeat(n) + '☆'.repeat(3 - n);
 const back = (root: HTMLElement, fn: () => void) => qa(root, '[data-back]').forEach((b) => b.addEventListener('click', fn));
 const head = (t: string) => `<div class="header"><button class="back" data-back aria-label="Back">←</button><h2>${t}</h2></div>`;
 
+/** The simulator's saved preferences, shared with the app's Settings screen. */
+export function simPrefs(): SimProgress['prefs'] {
+  P ??= loadProgress();
+  return P.prefs;
+}
+export function saveSimPrefs() {
+  if (P) persist();
+}
+
 export function openSimulator(host: SimAppHost) {
   H = host;
-  P = loadProgress();
+  P ??= loadProgress();
   refreshMissions(P);
   persist();
   hub();
@@ -69,7 +84,7 @@ function hub() {
       <button data-go="festival"><span>🎉</span><b>Kite Festival</b><small>Relaxed flying with other kites</small></button>
       <button data-go="progress"><span>🏅</span><b>Missions & Rewards</b><small>${P.tokens} 🎟️ · ${P.unlocked.length} unlocks</small></button>
     </div>
-    <button class="btn ghost block" data-go="options">⚙️ Controls & accessibility</button>
+    <button class="btn ghost block" data-go="options">⚙️ Settings</button>
     <p class="small muted center" style="margin-top:12px">Everything you can unlock is cosmetic. Every kite flies by the same rules for everyone.</p>`);
   back(root, () => H.home());
   const go: Record<string, () => void> = {
@@ -79,7 +94,8 @@ function hub() {
     courses,
     festival: () => setupFlight('festival', false),
     progress: progressScreen,
-    options: () => optionsScreen(hub),
+    // All settings live in one place: the app's Settings screen.
+    options: () => H.openSettings(hub),
   };
   qa(root, '[data-go]').forEach((b) => b.addEventListener('click', () => (sfx.click(), go[b.dataset.go!]())));
 }
@@ -419,6 +435,8 @@ function fly(setup: FlightSetup) {
     vibrate: H.vibrate(),
     lowPower: H.lowPower(),
     video: setup.ar ? H.video() : null,
+    player: H.player(),
+    openSettings: (parent, onClose) => H.settingsOverlay(parent, onClose),
     persist,
     onExit: (r) => {
       current = null;
@@ -533,37 +551,3 @@ function progressScreen() {
   );
 }
 
-function optionsScreen(done: () => void) {
-  const p = P.prefs;
-  const root = H.show(`
-    ${head('⚙️ Controls & accessibility')}
-    <div class="card sim-opts">
-      <label><span>Hand</span><div class="tabs" id="hand"><button data-h="right" class="${p.hand === 'right' ? 'on' : ''}">Right-handed</button><button data-h="left" class="${p.hand === 'left' ? 'on' : ''}">Left-handed</button></div></label>
-      <label><span>Steering sensitivity <b id="sv">${p.sensitivity.toFixed(1)}</b></span><input type="range" id="sens" min="0.4" max="1.6" step="0.1" value="${p.sensitivity}"></label>
-      <label class="row"><input type="checkbox" id="gyro" ${p.gyro ? 'checked' : ''}> Tilt the phone to steer (optional)</label>
-      <label class="row"><input type="checkbox" id="easy" ${p.easy ? 'checked' : ''}> Accessibility preset: bigger buttons, gentler steering, tap-to-hold PULL/RELEASE</label>
-      <label class="row"><input type="checkbox" id="calm" ${p.lowDistraction ? 'checked' : ''}> Low-distraction HUD (fewer panels)</label>
-    </div>
-    <div class="card small" style="margin-top:10px"><b>How to fly</b>
-      <ul><li><b>Steer</b>: touch and hold the left or right side of the sky.</li>
-      <li><b>PULL</b> reels line in: more lift and more pull. <b>RELEASE</b> lets line out: the kite drifts back and drops.</li>
-      <li><b>Reel</b>: spin the wheel clockwise to reel in, anticlockwise to let out.</li>
-      <li>Keyboard: ←/→ steer, ↑ pull, ↓ release, Space launch, P pause.</li>
-      <li>Icons and words show every state too, not just colours.</li></ul></div>
-    <button class="btn blue block" id="ok" style="margin-top:12px">Done</button>`);
-  back(root, done);
-  qa(root, '#hand [data-h]').forEach((b) => b.addEventListener('click', () => (qa(root, '#hand [data-h]').forEach((x) => x.classList.toggle('on', x === b)), (p.hand = b.dataset.h as 'left' | 'right'), persist())));
-  const sens = q<HTMLInputElement>(root, '#sens');
-  sens.addEventListener('input', () => ((p.sensitivity = Number(sens.value)), (q(root, '#sv').textContent = p.sensitivity.toFixed(1)), persist()));
-  const box = (id: string, set: (v: boolean) => void) => q<HTMLInputElement>(root, id).addEventListener('change', (e) => (set((e.target as HTMLInputElement).checked), persist()));
-  box('#gyro', async (v) => {
-    p.gyro = v;
-    if (v) await H.requestMotion();
-  });
-  box('#easy', (v) => {
-    p.easy = v;
-    if (v) p.assist = 'beginner';
-  });
-  box('#calm', (v) => (p.lowDistraction = v));
-  q(root, '#ok').addEventListener('click', done);
-}

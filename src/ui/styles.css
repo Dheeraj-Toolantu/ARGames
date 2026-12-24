@@ -173,7 +173,7 @@ h1, h2, h3 { margin: 0; }
 .hint { position: absolute; left: 50%; bottom: calc(170px + var(--safe-bot)); transform: translateX(-50%); padding: 10px 16px; border-radius: 14px; background: rgba(15, 10, 60, 0.8); border: 1px solid rgba(255, 255, 255, 0.25); font-weight: 700; font-size: 14px; text-align: center; width: min(86vw, 360px); pointer-events: none; transition: opacity 0.4s; }
 .hp { display: grid; grid-template-columns: auto 1fr; gap: 6px; align-items: center; font-size: 12px; font-weight: 800; min-width: 130px; }
 .hand-cam { position: absolute; right: 10px; top: calc(64px + var(--safe-top)); width: 96px; height: 72px; border-radius: 12px; overflow: hidden; border: 2px solid rgba(255, 255, 255, 0.4); transform: scaleX(-1); object-fit: cover; pointer-events: none; }
-.overlay { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(6, 2, 30, 0.7); backdrop-filter: blur(6px); padding: 20px; }
+.overlay { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(6, 2, 30, 0.7); backdrop-filter: blur(6px); padding: 20px; z-index: 6; }
 .overlay .card { width: min(92vw, 380px); }
 
 /* Results */
@@ -729,3 +729,35 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
   .pad.rk .rk-run.r { left: calc(12px + 52px * var(--bs) + env(safe-area-inset-left)); }
   .pad.rk .rk-reel { margin-left: calc(-38px * var(--bs) * 0.82); }
 }
+
+/* ---------- One Settings panel (Settings screen and in-game overlay) ---------- */
+.set-sec { margin-top: 14px; }
+.set-sec:first-child { margin-top: 4px; }
+.set-sec > h3 { margin: 0 0 6px 4px; font-size: 14px; letter-spacing: 0.02em; color: #ffe08a; }
+.set-sec > .card { padding: 2px 12px; }
+.set-sec .setting:last-child { border-bottom: 0; }
+.set-sec .rules-pick { padding: 10px 4px; }
+.set-over { z-index: 30; align-items: stretch; padding: calc(10px + var(--safe-top, 0px)) 10px calc(10px + var(--safe-bot, 0px)); }
+.set-over .set-card { width: min(560px, 100%); margin: 0 auto; max-height: 100%; overflow-y: auto; text-align: left; -webkit-overflow-scrolling: touch; }
+.set-over .set-card { background: #1d1550; }
+.set-over .header { position: sticky; top: -16px; z-index: 1; background: #1d1550; margin: -16px -16px 4px; padding: 12px 16px 8px; box-shadow: 0 6px 12px -8px rgba(0, 0, 0, 0.6); }
+.sim-over .set-over { position: fixed; inset: 0; }
+
+/* ---------- Map: your flyer walks to the kites ---------- */
+.sm-walker { width: 80px; height: 100px; display: block; filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.35)); }
+.sm-me { margin-top: -8px; font-size: 13px; line-height: 1; padding: 2px 5px; border-radius: 99px; background: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3); }
+.sm-guide { position: absolute; z-index: 5; left: 50%; transform: translateX(-50%); top: calc(64px + var(--safe-top, 0px)); width: min(92vw, 420px); display: flex; align-items: center; gap: 10px; padding: 9px 10px 9px 12px; border-radius: 16px; background: linear-gradient(135deg, rgba(255, 122, 0, 0.95), rgba(224, 72, 0, 0.95)); color: #fff; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35); border: 2px solid rgba(255, 255, 255, 0.7); }
+.sm-guide.hidden { display: none; }
+.sm-guide .g-arrow { flex: none; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; font-size: 20px; background: rgba(255, 255, 255, 0.22); transition: transform 0.3s; }
+.sm-guide .g-body { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.sm-guide .g-body b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sm-guide .g-body small { font-size: 12px; opacity: 0.95; }
+.sm-guide .meter { height: 6px; background: rgba(0, 0, 0, 0.25); }
+.sm-guide .g-stop { flex: none; width: 32px; height: 32px; border-radius: 50%; border: 0; color: #fff; font-size: 15px; background: rgba(0, 0, 0, 0.25); }
+.trip { display: flex; align-items: center; gap: 8px; margin: 2px auto 4px; width: 100%; max-width: 320px; }
+.trip-me { flex: none; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; font-size: 26px; background: linear-gradient(180deg, #ffd166, #ff9f0a); border: 3px solid #fff; }
+.trip-path { flex: 1; position: relative; height: 40px; display: grid; place-items: center; }
+.trip-path i { position: absolute; left: 0; right: 0; top: 50%; border-top: 4px dotted #ff7a00; }
+.trip-path span { position: relative; padding: 2px 8px; border-radius: 99px; background: #ff7a00; color: #fff; font-size: 12px; font-weight: 800; white-space: nowrap; }
+.trip img { flex: none; width: 54px; height: 72px; object-fit: contain; }
+.trip img.sil { filter: brightness(0) opacity(0.55); }

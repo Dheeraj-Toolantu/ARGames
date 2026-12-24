@@ -25,7 +25,7 @@ import { PROTOCOL_VERSION, type NetKite, type NetMsg, type NetPlayer } from './n
 import type { NetLink } from './game/engine';
 import { Nearby, cellsFor, fuzz, newSessionId, relayTransport, type NearbyMsg, type NearbyPlayer } from './net/nearby';
 import { FIREBASE_CONFIG } from './net/firebase-config';
-import { openSimulator } from './sim/screens';
+import { openSimulator, simPrefs, saveSimPrefs } from './sim/screens';
 
 // ---------------------------------------------------------------- state
 
@@ -253,6 +253,9 @@ function simulator() {
     video: () => S.video,
     stopCamera,
     requestMotion: () => requestMotionPermission(true),
+    player: () => ({ avatar: S.save.avatar, name: S.save.name }),
+    openSettings: (back) => settingsScreen(back),
+    settingsOverlay: (parent, onClose) => settingsOverlay(parent, onClose),
   });
 }
 
@@ -1029,6 +1032,7 @@ function pauseMenu(root: HTMLElement, game: Game, L: LevelDef, opts: PlayOpts) {
       <p class="muted small">Take a break. Look around and stay safe.</p>
       <button class="btn block" id="resume">▶ Resume</button>
       <button class="btn ghost block" data-help="${L.kind === 'duel' || L.kind === 'tournament' ? 'battle' : 'fly'}">❓ How to play</button>
+      <button class="btn ghost block" id="settings">⚙️ Settings</button>
       <button class="btn ghost block" id="rotate">${window.innerWidth > window.innerHeight ? '📱 Play vertically' : '📲 Play horizontally'}</button>
       ${opts.friend ? '<p class="small" style="color:var(--gold)">Friend Battle keeps going while this is open!</p>' : `<button class="btn ghost block" id="restart">↻ Restart</button>
       ${S.mode === 'ar' ? '<button class="btn ghost block" id="to2d">🌤️ Switch to 2D</button>' : ''}`}
@@ -1036,6 +1040,10 @@ function pauseMenu(root: HTMLElement, game: Game, L: LevelDef, opts: PlayOpts) {
     </div>`;
   $('.hud', root).appendChild(ov);
   ov.querySelector('#resume')!.addEventListener('click', () => (ov.remove(), game.setPaused(false)));
+  ov.querySelector('#settings')!.addEventListener('click', () => {
+    sfx.click();
+    settingsOverlay($('.hud', root), () => undefined);
+  });
   ov.querySelector('#rotate')?.addEventListener('click', () => {
     sfx.click();
     setScreenMode(window.innerWidth > window.innerHeight ? 'portrait' : 'landscape');
@@ -1433,40 +1441,64 @@ function bindOrientationPicker(root: ParentNode) {
   );
 }
 
-function settingsScreen() {
+/**
+ * Every setting in the app, in one place: the Settings screen shows this panel,
+ * and the pause menus of battles and the simulator open the same panel on top
+ * of the game, so nothing is lost mid-flight.
+ */
+function settingsPanelHtml(): string {
   const st = S.save.settings;
+  const sp = simPrefs();
   const sw = (key: keyof typeof st, label: string, desc = '') =>
     `<label class="setting"><span>${label}${desc ? `<small>${desc}</small>` : ''}</span><span class="switch"><input type="checkbox" data-s="${key}" ${st[key] ? 'checked' : ''}/><i></i></span></label>`;
-  show(`${header('Settings')}
-    <div class="card">
+  const ssw = (key: 'gyro' | 'easy' | 'lowDistraction', label: string, desc = '') =>
+    `<label class="setting"><span>${label}${desc ? `<small>${desc}</small>` : ''}</span><span class="switch"><input type="checkbox" data-sp="${key}" ${sp[key] ? 'checked' : ''}/><i></i></span></label>`;
+  const sec = (icon: string, title: string, body: string) => `<section class="set-sec"><h3>${icon} ${title}</h3><div class="card">${body}</div></section>`;
+  return `<div class="set-panel">
+    ${sec('📱', 'General', `
       ${orientationPickerHtml()}
       ${sw('sound', 'Sound Effects')}
       ${sw('music', 'Music')}
-      ${sw('vibration', 'Vibration')}
-      ${sw('handTracking', 'Fingertip Tracking', 'Control the kite with your index finger via camera (on-device ML). Flick up = jump, pinch = cut.')}
-      ${sw('occlusion', 'AR Occlusion', 'Kites fly behind trees and buildings seen by the camera')}
-      ${sw('sky360', '360° Battle Sky', 'On: the battle sky goes all the way round you; turn your phone to look around. Off (default): a fixed battlefield that stays in front of you.')}
-      ${sw('lowPower', 'Battery Saver', 'Fewer effects and less frequent scene analysis')}
-      ${nearbyAvailable() ? sw('showNearby', 'Show Me to Nearby Players', 'Players within ~2 km see your name, avatar and rough area (~200 m) and can challenge you. GPS mode only.') : ''}
-      <div class="setting"><span>Steering Sensitivity</span><input type="range" min="0.5" max="1.6" step="0.1" value="${st.sensitivity}" id="sens" /></div>
+      ${sw('vibration', 'Vibration', 'Buzz when a wild kite appears, on hits and catches')}
+      ${sw('lowPower', 'Battery Saver', 'Fewer effects and less frequent camera analysis')}`)}
+    ${sec('🎮', 'Controls', `
+      <div class="setting"><span>Steering Sensitivity <b id="sensv">${st.sensitivity.toFixed(1)}</b><small>Battles and the simulator</small></span><input type="range" min="0.5" max="1.6" step="0.1" value="${st.sensitivity}" id="sens" /></div>
       <div class="setting"><span>Button Size</span><input type="range" min="0.8" max="1.3" step="0.05" value="${st.padSize}" id="padsize" /></div>
       <div class="setting"><span>Button Opacity</span><input type="range" min="0.4" max="1" step="0.05" value="${st.padOpacity}" id="padop" /></div>
-      ${rulesToggleHtml()}
-    </div>
-    <div class="card stack small" style="margin-top:12px">
-      <b>Privacy</b>
-      <span class="muted">Camera frames are processed on this device and never uploaded or stored. Location is used only on the map. It is never shared, unless you turn on "Show Me to Nearby Players": then only your rough area (about 200 m) is shared, while the app is open, through an anonymous Firebase sign-in (no email or account). Progress is stored in this browser.</span>
+      <div class="setting col"><span>Simulator hand</span><div class="seg" id="hand"><button data-h="right" class="${sp.hand === 'right' ? 'on' : ''}">Right-handed</button><button data-h="left" class="${sp.hand === 'left' ? 'on' : ''}">Left-handed</button></div></div>
+      ${ssw('gyro', 'Tilt the Phone to Steer', 'Simulator: lean the phone left or right')}
+      ${sw('handTracking', 'Fingertip Tracking', 'Battles: steer with your index finger in front of the camera (on-device). Flick up = tug, pinch = cut.')}`)}
+    ${sec('⚔️', 'Battles', `
+      ${sw('sky360', '360° Battle Sky', 'On: the sky goes all the way round you; turn your phone to look around. Off (default): a fixed battlefield in front of you.')}
+      ${rulesToggleHtml()}`)}
+    ${sec('🌬️', 'Kite Simulator', `
+      <div class="setting col"><span>Flying assist<small>Beginner: steadier kite, and a slip clutch that lets line out before it snaps</small></span><div class="seg" id="assist"><button data-a="beginner" class="${sp.assist === 'beginner' ? 'on' : ''}">🌱 Beginner</button><button data-a="expert" class="${sp.assist === 'expert' ? 'on' : ''}">🎯 Expert</button></div></div>
+      ${ssw('easy', 'Accessibility Preset', 'Bigger buttons, gentler steering, tap PULL/RELEASE instead of holding')}
+      ${ssw('lowDistraction', 'Low-distraction HUD', 'Fewer panels on screen while you fly')}`)}
+    ${sec('📷', 'AR Camera', `
+      ${sw('occlusion', 'AR Occlusion', 'Kites fly behind trees and buildings the camera sees')}`)}
+    ${sec('🗺️', 'Map & Nearby Players', `
+      <label class="setting"><span>Use My Real Location<small>On: walk in the real world to reach kites (GPS). Off: explore the map virtually, no walking.</small></span><span class="switch"><input type="checkbox" id="gpsmode" ${WORLD.walk !== 'virtual' ? 'checked' : ''}/><i></i></span></label>
+      ${nearbyAvailable() ? sw('showNearby', 'Show Me to Nearby Players', 'Players within ~2 km see your name, avatar and rough area (~200 m) and can challenge you. GPS mode only.') : ''}`)}
+    <section class="set-sec"><h3>🔒 Privacy</h3><div class="card stack small">
+      <span class="muted">Camera frames are processed on this device and never uploaded or stored. Location is used only on the map. It is never shared, unless you turn on "Show Me to Nearby Players": then only your rough area (about 200 m) is shared, while the app is open, through an anonymous Firebase sign-in (no email or account). Progress is stored on this device.</span>
       <button class="btn ghost sm" id="reset">Delete my local data</button>
-    </div>
+    </div></section>
     <div class="card small muted" style="margin-top:12px">
       Maps © <a class="link" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors · Tiles by OpenFreeMap · Rendering by MapLibre · Hand tracking by MediaPipe.
-    </div>`);
-  onBack();
-  bindOrientationPicker(app);
-  $$('[data-s]').forEach((el) =>
+    </div>
+  </div>`;
+}
+
+function bindSettingsPanel(root: HTMLElement) {
+  const st = S.save.settings;
+  const sp = simPrefs();
+  bindOrientationPicker(root);
+  bindRulesToggle(root);
+  root.querySelectorAll<HTMLInputElement>('[data-s]').forEach((el) =>
     el.addEventListener('change', () => {
       const k = el.dataset.s as keyof typeof st;
-      (st as unknown as Record<string, boolean>)[k] = (el as HTMLInputElement).checked;
+      (st as unknown as Record<string, boolean>)[k] = el.checked;
       if (k === 'sound') setSound(st.sound);
       if (k === 'showNearby') nearbySync();
       if (k === 'music') setMusic(st.music);
@@ -1479,24 +1511,83 @@ function settingsScreen() {
       sfx.click();
     }),
   );
-  $('#sens').addEventListener('input', (e) => {
-    st.sensitivity = Number((e.target as HTMLInputElement).value);
+  root.querySelectorAll<HTMLInputElement>('[data-sp]').forEach((el) =>
+    el.addEventListener('change', () => {
+      const k = el.dataset.sp as 'gyro' | 'easy' | 'lowDistraction';
+      sp[k] = el.checked;
+      if (k === 'gyro' && el.checked) void requestMotionPermission(true);
+      if (k === 'easy' && el.checked) {
+        sp.assist = 'beginner';
+        root.querySelectorAll<HTMLElement>('#assist [data-a]').forEach((b) => b.classList.toggle('on', b.dataset.a === 'beginner'));
+      }
+      saveSimPrefs();
+      sfx.click();
+    }),
+  );
+  const seg = (id: string, attr: string, set: (v: string) => void) =>
+    root.querySelectorAll<HTMLButtonElement>(`#${id} [data-${attr}]`).forEach((b) =>
+      b.addEventListener('click', () => {
+        root.querySelectorAll(`#${id} [data-${attr}]`).forEach((o) => o.classList.toggle('on', o === b));
+        set(b.dataset[attr]!);
+        saveSimPrefs();
+        sfx.click();
+      }),
+    );
+  seg('hand', 'h', (v) => (sp.hand = v === 'left' ? 'left' : 'right'));
+  seg('assist', 'a', (v) => (sp.assist = v === 'expert' ? 'expert' : 'beginner'));
+  const sens = $('#sens', root) as HTMLInputElement;
+  sens.addEventListener('input', () => {
+    st.sensitivity = Number(sens.value);
+    sp.sensitivity = st.sensitivity;
+    $('#sensv', root).textContent = st.sensitivity.toFixed(1);
     persist();
+    saveSimPrefs();
   });
-  $('#padsize').addEventListener('input', (e) => {
+  $('#padsize', root).addEventListener('input', (e) => {
     st.padSize = Number((e.target as HTMLInputElement).value);
+    document.querySelectorAll<HTMLElement>('.pad').forEach((p) => p.style.setProperty('--bs', String(st.padSize)));
     persist();
   });
-  bindRulesToggle(app);
-  $('#padop').addEventListener('input', (e) => {
+  $('#padop', root).addEventListener('input', (e) => {
     st.padOpacity = Number((e.target as HTMLInputElement).value);
+    document.querySelectorAll<HTMLElement>('.pad').forEach((p) => p.style.setProperty('--op', String(st.padOpacity)));
     persist();
   });
-  $('#reset').addEventListener('click', () => {
+  $('#gpsmode', root).addEventListener('change', (e) => {
+    const gps = (e.target as HTMLInputElement).checked;
+    stopGps();
+    WORLD.walk = gps ? 'gps' : 'virtual';
+    WORLD.lastFix = null;
+    WORLD.tooFast = false;
+    sfx.click();
+  });
+  $('#reset', root).addEventListener('click', () => {
     if (!confirm('Delete all progress, coins and settings on this device?')) return;
     localStorage.clear();
     location.reload();
   });
+}
+
+function settingsScreen(back?: () => void) {
+  show(`${header('Settings')}${settingsPanelHtml()}`);
+  if (back) $$('[data-back]').forEach((b) => b.addEventListener('click', back));
+  else onBack();
+  bindSettingsPanel(app);
+}
+
+/** The same Settings panel, on top of a paused game. */
+function settingsOverlay(parent: HTMLElement, onClose: () => void) {
+  const ov = document.createElement('div');
+  ov.className = 'overlay set-over';
+  ov.innerHTML = `<div class="card set-card"><div class="header"><button class="back" data-close aria-label="Close settings">←</button><h2>Settings</h2></div>${settingsPanelHtml()}<button class="btn blue block" data-close style="margin-top:12px">Done</button></div>`;
+  parent.appendChild(ov);
+  bindSettingsPanel(ov);
+  ov.querySelectorAll('[data-close]').forEach((b) =>
+    b.addEventListener('click', () => {
+      ov.parentElement?.removeChild(ov);
+      onClose();
+    }),
+  );
 }
 
 // ---------------------------------------------------------------- share
@@ -1575,6 +1666,8 @@ const WORLD = {
   hook: 'hook' as HookType,
   /** Show the "what next" coach bubble once, after the tutorial catch. */
   coachAfterCatch: false,
+  /** The wild kite you're travelling to, how far it was when you set off, and whether your flyer walks there by itself (virtual explore). */
+  journey: null as null | { w: WildKite; startM: number; auto: boolean },
 };
 
 (window as unknown as { __world: typeof WORLD }).__world = WORLD; // inspection hook for automated tests
@@ -1622,6 +1715,11 @@ function skyMap() {
         <button class="help-btn" data-help="map" aria-label="How it works">?</button>
       </div>
       <div class="coach hidden" id="coach"></div>
+      <div class="sm-guide hidden" id="guide" role="status">
+        <span class="g-arrow" id="garrow">➤</span>
+        <div class="g-body"><b id="gtxt"></b><small id="gsub"></small><div class="meter gold"><i id="gbar"></i></div></div>
+        <button class="g-stop" id="gstop" aria-label="Stop travelling">✕</button>
+      </div>
       <div class="sm-status"><span class="pill small" id="loc">${WORLD.walk === 'gps' ? '📍 Finding you…' : '🕹️ Virtual explore'}</span>${nearbyAvailable() ? '<button class="pill small" id="people"></button>' : ''}</div>
       <div class="sm-fast hidden" id="fast">🚗 You're moving too fast. Kites hide while you travel. Never play while driving or riding.</div>
       <div class="sm-nearby" id="nearby"></div>
@@ -1647,8 +1745,10 @@ function skyMap() {
   if (!WORLD.pos && WORLD.walk === 'virtual') WORLD.pos = { ...start, acc: 0 };
 
   let alive = true;
+  $('#gstop', root).addEventListener('click', () => (sfx.click(), endJourney()));
   S.cleanup.push(() => {
     alive = false;
+    endJourney(true);
     WORLD.view?.destroy();
     WORLD.view = null;
     stopGps();
@@ -1657,13 +1757,14 @@ function skyMap() {
   import('./world/skymapview')
     .then(({ SkyMapView }) => {
       if (!alive) return;
-      const v = new SkyMapView($('#skymap', root), start, S.save.avatar, rangeM(), (id) => speciesImg(id, 64));
+      const v = new SkyMapView($('#skymap', root), start, S.save.avatar, rangeM(), (id) => speciesImg(id, 64), S.save.name, kiteById(S.save.selectedKite).colors[0]);
       WORLD.view = v;
       v.onWildClick = (w) => tapWild(w);
       v.onPlaceClick = (p) => (p.kind === 'stop' ? stopSheet(p) : arenaSheet(p));
       v.onFollowChange = (f) => $('#recenter', root).classList.toggle('hidden', f);
       $('#recenter', root).addEventListener('click', () => v.setFollow(true));
       if (WORLD.pos) v.setPlayer(WORLD.pos);
+      v.onRotate = () => updateJourney();
       refreshWorld();
       showNearbyPlayers();
     })
@@ -1779,6 +1880,7 @@ function setupDpad(root: HTMLElement) {
   const speed = 3; // metres per tick: 12 m/s, a quick virtual jog
   let dir: string | null = null;
   const tick = window.setInterval(() => {
+    if (!dir && WORLD.journey?.auto && WORLD.pos) return autoWalk();
     if (!dir || !WORLD.pos) return;
     const dLat = (dir === 'up' ? speed : dir === 'down' ? -speed : 0) / 111320;
     const dLng = (dir === 'right' ? speed : dir === 'left' ? -speed : 0) / (111320 * Math.cos((WORLD.pos.lat * Math.PI) / 180));
@@ -1789,6 +1891,7 @@ function setupDpad(root: HTMLElement) {
     const on = (e: Event) => {
       e.preventDefault();
       dir = b.dataset.dir!;
+      if (WORLD.journey) WORLD.journey.auto = false;
       WORLD.view?.setFollow(true);
     };
     const off = () => (dir = null);
@@ -1888,6 +1991,7 @@ function refreshWorld() {
   WORLD.view?.setWild(wild);
   WORLD.view?.setPlaces(places, placeState);
   updateCoach();
+  updateJourney();
   const el = document.getElementById('nearby');
   if (!el) return;
   const near = wild
@@ -1916,16 +2020,109 @@ function refreshWorld() {
 function tapWild(w: WildKite) {
   if (WORLD.tooFast) return toast("You're moving too fast");
   const d = distTo(w);
-  if (d > rangeM()) {
-    toast(`Too far away (${Math.round(d)} m). Get within ${Math.round(rangeM())} m.`);
-    WORLD.view?.setFollow(true);
-    return;
-  }
+  if (d > rangeM()) return travelSheet(w);
   if (CATCH.taken.has(w.id)) return toast('Another player already caught this kite');
   sfx.click();
   // The tutorial kite is practice: it can be caught in 2D too.
   if (S.mode !== 'ar' && w.id !== TUTORIAL_KITE_ID) return arNeededSheet(w);
   void encounter(w, true);
+}
+
+// ---------------------------------------------------------------- travelling to a wild kite
+
+const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+function bearingTo(p: LatLng): number {
+  if (!WORLD.pos) return 0;
+  const dx = (p.lng - WORLD.pos.lng) * Math.cos((WORLD.pos.lat * Math.PI) / 180);
+  const dy = p.lat - WORLD.pos.lat;
+  return ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+}
+const compassWord = (deg: number) => COMPASS[Math.round(deg / 45) % 8];
+const kiteName = (w: WildKite) => (S.save.dexSeen.includes(w.species.id) ? w.species.name : 'Wild kite');
+/** Metres left to walk before the kite is in catching range. */
+const toGo = (w: WildKite) => Math.max(0, Math.round(distTo(w) - rangeM()));
+
+/** A kite that's too far away: show how far, which way, and offer to go there. */
+function travelSheet(w: WildKite) {
+  const gps = WORLD.walk === 'gps';
+  const need = toGo(w);
+  const dir = compassWord(bearingTo(w));
+  const mins = Math.max(1, Math.round(need / 1.3 / 60));
+  const left = Math.max(0, Math.round((w.expires - Date.now()) / 1000));
+  const ov = sheet(`
+    <div class="trip">
+      <div class="trip-me">${S.save.avatar}</div>
+      <div class="trip-path"><i></i><span>${need} m ${dir}</span></div>
+      <img src="${speciesImg(w.species.id, 96)}" class="${S.save.dexSeen.includes(w.species.id) ? '' : 'sil'}" alt="" />
+    </div>
+    <h3>${esc(kiteName(w))} · Lv.${w.level}</h3>
+    <p>${gps
+      ? `It's <b>${need} m to the ${dir}</b>, about <b>${mins} min</b> on foot. Follow the orange dotted path on the map. Once you're within ${Math.round(rangeM())} m you can catch it.`
+      : `It's <b>${need} m to the ${dir}</b>. Your flyer will jog there for you, or steer with the arrows.`}</p>
+    <p class="muted small">⏳ It flies away in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}.${gps ? ' 🚦 Watch where you walk: stop before you look at the screen.' : ''}</p>
+    <button class="btn blue block" id="trip-go">${gps ? '🧭 Show me the way' : '🏃 Travel there'}</button>
+    <button class="btn ghost block" data-close>Not now</button>`);
+  $('#trip-go', ov).addEventListener('click', () => {
+    ov.remove();
+    sfx.click();
+    startJourney(w);
+  });
+}
+
+function startJourney(w: WildKite) {
+  WORLD.journey = { w, startM: Math.max(1, toGo(w)), auto: WORLD.walk !== 'gps' };
+  WORLD.view?.setRoute(w);
+  // Show the whole trip first, then follow the flyer.
+  WORLD.view?.fitRoute(w);
+  window.setTimeout(() => WORLD.journey && WORLD.view?.setFollow(true), 1800);
+  updateJourney();
+}
+
+function endJourney(quiet = false) {
+  WORLD.journey = null;
+  WORLD.view?.setRoute(null);
+  document.getElementById('guide')?.classList.add('hidden');
+  if (!quiet) WORLD.view?.setFollow(true);
+}
+
+/** Virtual explore: the flyer jogs a step towards the kite. */
+function autoWalk() {
+  const j = WORLD.journey;
+  if (!j || !WORLD.pos) return;
+  const d = distTo(j.w);
+  const step = Math.min(4, Math.max(0, d - rangeM() + 2));
+  if (step <= 0) return updateJourney();
+  const f = step / d;
+  setPos({ lat: WORLD.pos.lat + (j.w.lat - WORLD.pos.lat) * f, lng: WORLD.pos.lng + (j.w.lng - WORLD.pos.lng) * f, acc: 0 });
+}
+
+/** Keep the guide banner and the path up to date; arrive when in range. */
+function updateJourney() {
+  const j = WORLD.journey;
+  const el = document.getElementById('guide');
+  if (!j || !el) return;
+  const w = WORLD.wild.find((x) => x.id === j.w.id);
+  if (!w || CATCH.taken.has(j.w.id) || Date.now() > j.w.expires) {
+    endJourney();
+    toast(CATCH.taken.has(j.w.id) ? 'Someone else caught that kite first!' : 'That kite flew away. Look for another one!', 2600);
+    return;
+  }
+  const need = toGo(w);
+  if (need <= 0) {
+    endJourney();
+    sfx.spawn(RARITY_RANK[w.species.rarity]);
+    buzz([40, 60, 40], S.save.settings.vibration);
+    toast(`🎉 You reached the ${esc(kiteName(w))}!`, 1800);
+    tapWild(w);
+    return;
+  }
+  WORLD.view?.setRoute(w);
+  el.classList.remove('hidden');
+  const dir = compassWord(bearingTo(w));
+  $('#gtxt', el).textContent = `${j.auto ? '🏃 Travelling to' : '🚶 Walk to'} ${kiteName(w)}`;
+  $('#gsub', el).textContent = `${need} m to go · head ${dir}${j.auto ? '' : WORLD.walk === 'gps' ? ' · follow the dotted path' : ' · use the arrows'}`;
+  ($('#gbar', el) as HTMLElement).style.width = `${Math.round(Math.max(0, Math.min(1, 1 - need / j.startM)) * 100)}%`;
+  ($('#garrow', el) as HTMLElement).style.transform = `rotate(${Math.round((WORLD.view?.screenBearing(w) ?? 0) - 90)}deg)`;
 }
 
 /** Catching needs AR: offer to turn it on, or just watch the kite in 2D. */
@@ -1976,6 +2173,8 @@ function kiteAlert(w: WildKite, count: number) {
   document.getElementById('kalert')?.remove();
   const d = Math.round(distTo(w));
   const inRange = d <= rangeM();
+  // Travelling: the sound and buzz are enough, the pop-up would cover the guide.
+  if (WORLD.journey && !inRange) return;
   const known = S.save.dexSeen.includes(w.species.id);
   const el = document.createElement('button');
   el.id = 'kalert';
@@ -2558,7 +2757,6 @@ function menuSheet() {
       <button data-m="board"><span>🏆</span>Ranks</button>
       <button data-m="profile"><span>👤</span>Profile</button>
       <button data-m="settings"><span>⚙️</span>Settings</button>
-      <button data-m="walk"><span>${WORLD.walk === 'gps' ? '🕹️' : '📍'}</span>${WORLD.walk === 'gps' ? 'Virtual Explore' : 'Use GPS'}</button>
       <button data-m="free"><span>🎈</span>Free Flight</button>
     </div>
     <button class="btn ghost block" data-close>Close</button>`);
@@ -2580,13 +2778,6 @@ function menuSheet() {
     board: leaderboard,
     profile,
     settings: settingsScreen,
-    walk: () => {
-      stopGps();
-      WORLD.walk = WORLD.walk === 'gps' ? 'virtual' : 'gps';
-      WORLD.lastFix = null;
-      WORLD.tooFast = false;
-      skyMap();
-    },
     free: () => startLevel({ ...LEVELS[0], id: 0, title: 'Free Flight', subtitle: 'Just fly', goalCoins: 9999, duration: 120, powerUps: true, reward: 0, hint: 'Relax and fly. Hold left or right to turn the nose, PULL to dart, and keep grabbing blue wind orbs for fuel.' }),
   };
   ov.querySelectorAll<HTMLElement>('[data-m]').forEach((b) => b.addEventListener('click', () => (sfx.click(), acts[b.dataset.m!]())));

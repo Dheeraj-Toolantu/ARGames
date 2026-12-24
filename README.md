@@ -138,20 +138,38 @@ In battles, the **VS bar** at the top shows both HP numbers. Where the strings c
 - **🌤️ No Camera (2D):** a drawn sky with a city skyline, the same scoring and the same progression.
 - **☝️ Fingertip tracking** (Settings): MediaPipe Hand Landmarker runs on-device. In AR mode it uses the rear camera, so you hold your hand in front of the phone. In 2D mode it uses the front camera.
 
+## ⚙️ Settings: one place for everything
+
+Every setting in the app is on one **Settings** screen (Menu → Settings), in sections:
+
+- **General:** screen orientation, sound, music, vibration, battery saver
+- **Controls:** steering sensitivity, button size and opacity, simulator hand, tilt to steer, fingertip tracking
+- **Battles:** 360° sky, battle rules
+- **Kite Simulator:** flying assist, accessibility preset, low-distraction HUD
+- **AR Camera:** occlusion
+- **Map & Nearby Players:** real location (GPS) or Virtual Explore, and sharing with nearby players
+- **Privacy:** what is stored and shared, and deleting local data
+
+The pause menus in battles and the simulator have a **⚙️ Settings** button that opens the same screen on top of the paused game. Changes apply as soon as you close it.
+
 ## Sky Map: explore, catch, battle
 
-The main screen is a live map of your real surroundings (MapLibre + OpenStreetMap), with your avatar following your GPS.
+The main screen is a live map of your real surroundings (MapLibre + OpenStreetMap). You are shown as your boy or girl flyer, drawn the same way as in battles, with a little kite on a string. The flyer walks, facing the way you move, whenever you move.
 
 - **🪁 Wild kites** pop up around you one by one through each 10-minute window and fly off when it ends. Spawns are generated from your map cell and the current time, so two players standing in the same place see the same kites at the same moment. There are 11 original species, from common *Patang* to the legendary *Golden Makar*.
 - **📳 Spawn alerts:** when a wild kite appears within ~300 m, the phone vibrates and plays a wind-chime jingle, and a banner shows what it is, how far and which way (rarer kites get a longer chime, more buzzes and a shinier banner). Every nearby player gets the same alert at the same moment. Alerts also come on the home screen and menus while the app is open, but never during a battle or a catch. Tap the banner to go after it.
 - **Catching (AR only):** you can see every wild kite on the map and watch any of them in 2D, but to **catch** one you must be within range (~70 m, the circle around you) and in **AR** (camera on). You fly *your own* kite (drag on the sky, or use your fingertip with tracking on) with a 🪝 hook swinging under it on a short line. Steer the hook into the wild kite's trailing string to snag it; agile kites dodge. Each snag uses one hook. Then hold **PULL** to reel it in while it fights back: when it flashes **!** it is about to yank, so ease off until the yank passes. Pulling through yanks builds strain and snaps your line, and the kite may then escape. Rare and high-level kites reel in slower and yank more often; Silver and Golden hooks reach further, reel faster and hold harder. You have 90 seconds to hook it before it drifts away. The first-time tutorial kite can also be caught in 2D.
+- **🧭 Travel to a kite:** tap a kite that's too far away and a travel card shows how far it is, which way, about how long it takes on foot, and how long before it flies off. Tap **Travel there** and an orange dotted path joins you to the kite. A guide banner at the top counts the metres left, with a progress bar and an arrow that points the way (✕ stops the trip).
+  - In **Virtual Explore** your flyer jogs there by themselves. Press an arrow to take over.
+  - With **GPS** you walk there yourself, following the path.
+  - When you arrive the phone buzzes and the catch card opens. If someone else catches the kite first, or it flies away, the trip ends and tells you why.
 - **Caught kites vanish for everyone:** the first player to land a kite claims it, and it disappears from every nearby player's map and AR view, with a short "caught by another player" notice. If two players land it at the same moment, only the first claim counts. Catches made in virtual explore stay on that phone.
 - **🎐 Kite Stops** are real public landmarks (artworks, monuments, fountains, viewpoints) from OpenStreetMap. Spin one for hooks, coins and XP; it refills after 5 minutes.
 - **🏟️ Sky Arenas** are real named parks. Challenge the champion in a string duel with your battle kite. A win gives coins, Golden Hooks and XP, and the arena then rests for an hour.
 - **Kites / Kite Dex:** see your collection with Sky Power (SP), power kites up with coins, choose your battle kite, release extras, and fill the 11-entry Dex.
 - **Bag:** hook inventory and a coin shop. Every 1 km walked with GPS gives +10 hooks and +100 coins.
 - **Safety:** above ~30 km/h the game assumes you're in a vehicle and hides kites and stops. Speed and walking distance ignore normal GPS jitter. Places are only public parks and landmarks, and private-access places are skipped. Where OpenStreetMap has no data, virtual stops and arenas fill in.
-- **🕹️ Virtual Explore:** no GPS, or you'd rather not walk? Move around the map with the on-screen D-pad (or arrow keys).
+- **🕹️ Virtual Explore:** no GPS, or you'd rather not walk? Turn off **Use My Real Location** in Settings and move around the map with the on-screen D-pad (or arrow keys).
 
 ## 🤝 Friend Battle (real-time multiplayer)
 
@@ -205,6 +223,7 @@ Menu → **Realistic Kite Simulator**. This is a separate mode from the battles,
   - Training Academy: 8 lessons, from basics to landing
   - Precision Challenges: ring courses against the clock
   - Kite Festival, with AI kites
+- **Look.** The same jointed boy or girl as in battles, who reaches up, pulls back, gives line and braces while tangled, in front of the battle-style panorama (hills, city skyline, trees and clouds). The camera stands behind the flyer and keeps both the flyer and the kite in view.
 - **Obstacles.** Trees and buildings. A kite can brush a tree, get tangled and be tugged free by pulling and releasing.
 - **Scoring.** Weighted skill score: stability 25, altitude 15, string 20, wind 20, manoeuvres 10, safety 10. The summary explains each part, and parts that weren't tested are left out and the rest re-weighted.
 - **Progression.** Ranks from Beginner to World Champion, cosmetic-only unlocks, and daily and weekly missions. Saved on the device.

@@ -1,4 +1,5 @@
 import { KiteSim, DT, type SimInput } from './kite';
+import { lookFor, type FlyerLook } from '../game/flyer';
 import { WindField, defaultWind, WIND_PRESETS, type WindConfig } from './windfield';
 import { profileById, type KiteProfile } from './profiles';
 import type { Obstacle } from './obstacles';
@@ -59,9 +60,13 @@ export interface SessionHost {
   vibrate: boolean;
   lowPower: boolean;
   video: HTMLVideoElement | null;
+  /** Avatar emoji and name: the flyer on the field looks like your profile. */
+  player?: { avatar: string; name: string };
   onExit: (r: FlightResult) => void;
   onSwitchTo3D: () => void;
   persist: () => void;
+  /** Opens the app's Settings on top of the paused flight. */
+  openSettings?: (parent: HTMLElement, onClose: () => void) => void;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(root: ParentNode, sel: string) => root.querySelector(sel) as T;
@@ -150,6 +155,9 @@ export class FlightSession {
   private courseTime: number | null = null;
   private cleanups: (() => void)[] = [];
   private look: Look;
+  private flyerLook: FlyerLook;
+  private lastInput: SimInput = { steer: 0, reel: 0 };
+  private tugGlow = 0;
   private h0 = 0;
   private obstacles: Obstacle[];
   private mapT = 0;
@@ -187,6 +195,8 @@ export class FlightSession {
       line: str?.colors ?? ['#f4f1e8'],
       trail: trail?.colors ?? null,
     };
+    const who = host.player ?? { avatar: '🧑', name: 'You' };
+    this.flyerLook = lookFor(who.avatar, who.name, '#e8743b', this.look.kite[0]);
     if (setup.kind === 'festival') this.addFestivalKites();
     this.quality = host.lowPower ? 0 : 2;
 
@@ -237,6 +247,10 @@ export class FlightSession {
     this.last = now;
     this.adaptQuality(dt * 1000);
     const input = this.readInput(dt);
+    // A sharp pull after a still moment reads as a tug for the flyer's arms.
+    if (input.reel < -0.5 && this.lastInput.reel >= -0.1) this.tugGlow = 1;
+    this.tugGlow = Math.max(0, this.tugGlow - dt * 3);
+    this.lastInput = input;
 
     // AR safety: pause while tracking is unreliable.
     if (this.setup.ar) {
@@ -577,6 +591,17 @@ export class FlightSession {
     }
   }
 
+  /** Settings changed while paused: apply them to this flight. */
+  private applyPrefs() {
+    const p = this.host.progress.prefs;
+    this.sim.cfg.assist = p.assist;
+    if (p.gyro && !this.orient) this.bindOrientation();
+    const el = $(this.host.root, '#sim');
+    el.classList.toggle('calm', p.lowDistraction);
+    el.classList.toggle('easy', p.easy);
+    el.classList.toggle('left-hand', p.hand === 'left');
+  }
+
   private setUserPause(on: boolean) {
     if (this.ended) return;
     this.userPaused = on;
@@ -592,31 +617,10 @@ export class FlightSession {
     over.dataset.k = 'pause';
     over.hidden = false;
     over.innerHTML = `<div class="sim-card"><h3>⏸ Paused</h3>
-      <div class="sim-opts">
-        <label><span>Assist</span><select data-o="assist"><option value="beginner" ${p.assist === 'beginner' ? 'selected' : ''}>Beginner (steadier, slip clutch)</option><option value="expert" ${p.assist === 'expert' ? 'selected' : ''}>Expert (raw physics)</option></select></label>
-        <label><span>Steering sensitivity</span><input type="range" min="0.4" max="1.6" step="0.1" value="${p.sensitivity}" data-o="sensitivity"></label>
-        <label class="row"><input type="checkbox" data-o="gyro" ${p.gyro ? 'checked' : ''}> Tilt phone to steer</label>
-        <label class="row"><input type="checkbox" data-o="lowDistraction" ${p.lowDistraction ? 'checked' : ''}> Low-distraction HUD</label>
-      </div>
       <button class="btn blue block" data-resume>▶ Resume</button>
+      <button class="btn ghost block" data-settings>⚙️ Settings</button>
       <button class="btn ghost block" data-end>🏁 End flight & see score</button></div>`;
-    over.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-o]').forEach((el) =>
-      el.addEventListener('change', () => {
-        const k = el.dataset.o!;
-        if (k === 'assist') {
-          p.assist = el.value as 'beginner' | 'expert';
-          this.sim.cfg.assist = p.assist;
-        } else if (k === 'sensitivity') p.sensitivity = Number(el.value);
-        else if (k === 'gyro') {
-          p.gyro = (el as HTMLInputElement).checked;
-          if (p.gyro && !this.orient) this.bindOrientation();
-        } else if (k === 'lowDistraction') {
-          p.lowDistraction = (el as HTMLInputElement).checked;
-          $(this.host.root, '#sim').classList.toggle('calm', p.lowDistraction);
-        }
-        this.host.persist();
-      }),
-    );
+    over.querySelector('[data-settings]')!.addEventListener('click', () => this.host.openSettings?.(over, () => this.applyPrefs()));
     over.querySelector('[data-resume]')!.addEventListener('click', () => this.setUserPause(false));
     over.querySelector('[data-end]')!.addEventListener('click', () => this.exit(true));
   }
@@ -658,12 +662,50 @@ export class FlightSession {
       pos = v3(0, 5, -16);
       target = add(scale(kite, 0.6), scale(v3(0, 6, 12), 0.4));
     } else {
-      pos = v3(0.9, 2.7, -7.5);
-      target = add(scale(kite, 0.75), scale(v3(0, 3, 10), 0.25));
+      return this.flyerCam(w, h);
     }
     // Smooth the look target so the view glides rather than jitters.
     this.camSmooth = this.camSmooth ? add(this.camSmooth, scale(sub(target, this.camSmooth), 0.08)) : target;
     return lookAt(pos, this.camSmooth, f, w, h);
+  }
+
+  private camYaw = 0;
+  private camPitch = 0.3;
+  private camF = 0;
+  /**
+   * The default view, framed like the kite battles: you stand at the bottom of
+   * the screen with the skyline behind, the kite up in the sky. The lens widens
+   * as the kite climbs so both stay in view; only for a kite almost overhead does
+   * the horizon slide down out of the picture.
+   */
+  private flyerCam(w: number, h: number): Cam {
+    const kite = this.sim.p;
+    const pos = v3(0.6, 0.95, -6);
+    const d = sub(kite, pos);
+    const elev = Math.atan2(d.y, Math.hypot(d.x, d.z));
+    const yawWant = Math.atan2(d.x, d.z) * 0.85;
+    const HZ = 0.3; // horizon this far below the middle (fraction of the height)
+    const TOP = 0.36; // kite at most this far above the middle
+    const fit = (f: number) => Math.atan((HZ * h) / f) + Math.atan((TOP * h) / f);
+    let lo = 0.45 * h;
+    let hi = 0.95 * h;
+    let f = hi;
+    if (fit(hi) < elev) {
+      for (let i = 0; i < 18; i++) {
+        f = (lo + hi) / 2;
+        if (fit(f) > elev) lo = f;
+        else hi = f;
+      }
+    }
+    let pitch = Math.atan((HZ * h) / f);
+    pitch = Math.max(pitch, elev - Math.atan((TOP * h) / f));
+    const k = this.camF ? 0.08 : 1;
+    this.camF += (f - this.camF) * k;
+    this.camPitch += (pitch - this.camPitch) * k;
+    this.camYaw += (yawWant - this.camYaw) * k;
+    const cp = Math.cos(this.camPitch);
+    const fwd = v3(Math.sin(this.camYaw) * cp, Math.sin(this.camPitch), Math.cos(this.camYaw) * cp);
+    return lookAt(pos, add(pos, fwd), this.camF, w, h);
   }
 
   private render(dt: number) {
@@ -691,6 +733,9 @@ export class FlightSession {
       dt: this.paused ? 0 : dt,
       quality: this.quality,
       showPlayer: true,
+      flyer: this.flyerLook,
+      input: this.lastInput,
+      tug: this.tugGlow,
     });
     // Off-screen kite: an arrow on the edge pointing to it.
     const edge = $(this.host.root, '#edge');
