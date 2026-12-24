@@ -746,15 +746,15 @@ async function play(L: LevelDef, opts: PlayOpts = {}) {
 function padHtml(isDuel: boolean, powers: boolean) {
   const st = S.save.settings;
   return `<section class="pad rk" style="--bs:${st.padSize};--op:${st.padOpacity}">
-    <div class="rk-steer" aria-hidden="true"><span class="l">◀</span><span class="r">▶</span></div>
+    <div class="rk-steer" aria-hidden="true"><span class="l"><i class="tri l"></i></span><span class="r"><i class="tri r"></i></span></div>
     <button class="btn rk-launch" data-act="launch" id="launchb" hidden aria-label="Launch: your helper lets go and the wind takes the kite up">🪁 LAUNCH</button>
-    <button class="tb rk-pull" data-act="pull" aria-label="Pull: reel in hard (khench). Tap for a tug.">⬇<b>PULL</b></button>
-    <button class="tb rk-rel" data-act="dheel" aria-label="Release: let the line out (dheel)">⬆<b>RELEASE</b></button>
+    <button class="tb rk-pull" data-act="pull" aria-label="Pull: reel in hard (khench). Tap for a tug."><span class="ico">⬇</span><b>PULL</b></button>
+    <button class="tb rk-rel" data-act="dheel" aria-label="Release: let the line out (dheel)"><span class="ico">⬆</span><b>RELEASE</b></button>
     <div class="tb rk-reel" data-reel aria-label="Reel: hold the left half to wind line in, the right half to let it out, or spin it"><i></i><b class="ri">−</b><span>REEL</span><b class="ro">+</b><em id="linem">35 m</em></div>
-    <button class="tb rk-run l" data-act="runL" aria-label="Run left">◀<br/>🏃</button>
-    <button class="tb rk-run r" data-act="runR" aria-label="Run right">▶<br/>🏃</button>
+    <button class="tb rk-run l" data-act="runL" aria-label="Run left"><i class="tri l"></i><span class="ico">🏃</span></button>
+    <button class="tb rk-run r" data-act="runR" aria-label="Run right"><i class="tri r"></i><span class="ico">🏃</span></button>
     ${powers ? `<button class="tb power-tb rk-power" data-act="power" id="power" data-p="shield"><b>🛡️</b><em>Shield</em><span>x0</span></button>` : ''}
-    ${isDuel ? `<button class="tb rk-astra" data-act="astra" id="astra">🔥<br/>Astra</button>` : ''}
+    ${isDuel ? `<button class="tb rk-astra" data-act="astra" id="astra"><span class="ico">🔥</span><b>Astra</b></button>` : ''}
   </section>`;
 }
 
