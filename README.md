@@ -59,6 +59,15 @@ Holding PULL also winds a little line in, and holding RELEASE lets line out, jus
 
 **Flight:** the kite flies where its nose points and turns at a rate set by its agility, so it swoops in arcs like a real patang. The tail is a simulated rope, the sail flutters in gusts, and a let-out line sags and blows downwind.
 
+**Battle physics (same laws as the simulator):** battle kites fly on the simulator's aerodynamics (`src/sim/aero.ts`), in metres and newtons, sub-stepped inside each 60 Hz frame.
+- The sail's lift and drag come from its angle of attack to the apparent wind, with a gradual stall. Each kite's build is the simulator's *Fighter* patang, scaled by its stats (lift → sail area and lift, agility → turn rate, stability → self-righting).
+- The kite flies on the surface of a sphere set by the line length, in a wind window: it pulls hardest low in the middle (the power zone) and eases off near the top, where it parks.
+- The line only pulls. Its own weight and the wind's drag on it load the kite, as in the simulator. The tension meter shows the real line force.
+- **Pull** draws line in hand over hand: extra airflow, a tighter line and a faster kite. **Release (dheel)** lets the line run free, so the sail luffs, the kite drifts back downwind and its nose spins easily. That's how a patang is turned.
+- **Tug** snaps the line in for a burst of speed. **Dive** points the nose and pulls hard into a swoop.
+- Running with the string moves your hand: running away loads the line and speeds the kite, running towards it slackens the line.
+- An empty air-fuel tank weakens the sail, so the kite sinks low in the window.
+
 ### ⚔️ Skill-based kite fighting
 
 Battles reward timing and string handling, not button mashing.
@@ -228,7 +237,7 @@ The Firebase free (Spark) plan allows 50,000 reads and 20,000 writes a day. Each
 
 ## 🌬️ Realistic Kite Simulator
 
-Menu → **Realistic Kite Simulator**. This is a separate mode from the battles, and the battle physics is unchanged. It follows the *Realistic AR Kite Flying Simulator* BRD/FRS, built in this app's TypeScript stack instead of Unity.
+Menu → **Realistic Kite Simulator**. This is a separate mode from the battles. The battles now use its aerodynamics too (see Battle physics above). It follows the *Realistic AR Kite Flying Simulator* BRD/FRS, built in this app's TypeScript stack instead of Unity.
 
 - **Physics (`src/sim/`).** SI units at a fixed 120 Hz step. Lift and drag come from the angle of attack, with a gradual stall. The line stretches, sags, only pulls and can snap. There is gravity and a tail. The wind field has gusts, turbulence, veer, height shear, wind shadow behind obstacles and scripted lulls or gusts. Every number on screen is labelled **simulated**.
 - **Seven kites:** Diamond Patang, Fighter, Rokkaku, Delta, Box, Parafoil and Stunt. Each has its own mass, area, lift, drag, stall angle, bridle, stability, turn rate and line load.
@@ -302,7 +311,7 @@ src/
   storage.ts         local save data, stars, unlocks
   audio.ts           synthesised sound effects and music
   game/engine.ts     game loop, input, spawning, duels, AR compositing, HUD feed
-  game/physics.ts    deterministic kite physics (nose heading, wind, lift, air fuel, string constraint, tug, dive, dheel)
+  game/physics.ts    deterministic battle kite physics on the simulator's aerodynamics (sail lift/drag, line on a sphere, air fuel, tug, dive, dheel)
   game/tail.ts       rope-simulated kite tail
   game/duel.ts       string-crossing and cut rules (pure functions)
   game/wind.ts       seeded wind field

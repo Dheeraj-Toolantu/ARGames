@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyControl, newKite, runEffect, stepKite, FUEL } from '../src/game/physics';
+import { emptyControl, newKite, stepKite, FUEL } from '../src/game/physics';
 import { duelTick, newFighter, sawRate } from '../src/game/duel';
 
 const stats = { agility: 0.5, lift: 0.5, stability: 0.5, stringControl: 0.5 };
@@ -36,8 +36,9 @@ describe('realistic flight', () => {
     const fuelled = newKite(anchor);
     const empty = newKite(anchor);
     empty.fuel = 0;
-    run(fuelled, emptyControl(), 120);
-    run(empty, emptyControl(), 120);
+    // An empty tank weakens the sail: the kite flies lower in the window.
+    run(fuelled, emptyControl(), 300);
+    run(empty, emptyControl(), 300);
     expect(empty.y).toBeLessThan(fuelled.y - 0.1);
     const pull = emptyControl();
     pull.boost = true;
@@ -59,21 +60,35 @@ describe('realistic flight', () => {
     c.dheel = true;
     run(k, c, 60);
     expect(k.slack).toBe(true);
-    expect(k.lineLen).toBeGreaterThan(1.2);
+    // The line runs out as the kite draws it, and the slack sail loses its pull.
+    expect(k.lineLen).toBeGreaterThan(1.04);
+    expect(k.tension).toBeLessThan(0.3);
     run(k, emptyControl(), 120);
     expect(k.lineLen).toBe(1);
   });
 
   it('Dive is a fast swoop with a cooldown and costs fuel', () => {
+    // Point the nose and pull hard: the kite swoops that way, much faster than
+    // just steering there.
     const k = newKite(anchor);
+    const ref = newKite(anchor);
+    run(k, emptyControl(), 180);
+    run(ref, emptyControl(), 180);
+    const x0 = k.x;
     const c = emptyControl();
     c.dive = true;
     c.steerX = 1;
+    const fuel0 = k.fuel;
     const ev = stepKite(k, stats, c, calm, anchor, 1 / 60);
     expect(ev.dived).toBe(true);
-    expect(k.vx).toBeGreaterThan(1);
-    expect(k.fuel).toBeLessThan(1 - FUEL.dive + 0.01);
+    expect(k.fuel).toBeLessThan(fuel0 - FUEL.dive + 0.01);
     expect(stepKite(k, stats, c, calm, anchor, 1 / 60).dived).toBe(false);
+    const steer = emptyControl();
+    steer.steerX = 1;
+    run(k, steer, 16);
+    run(ref, steer, 18);
+    expect(k.x - x0).toBeGreaterThan(0.08);
+    expect(Math.hypot(k.vx, k.vy)).toBeGreaterThan(Math.hypot(ref.vx, ref.vy) * 3);
   });
 });
 
@@ -108,7 +123,7 @@ describe('360° sky', () => {
 });
 
 describe('running with the string', () => {
-  const fly = (runV: number, kiteX = 0.5, n = 60) => {
+  const fly = (runV: number, kiteX = 0.5, n = 60, after = 0) => {
     const anchor = { x: 0.5, y: -0.06 };
     const k = newKite(anchor);
     k.x = kiteX;
@@ -120,25 +135,25 @@ describe('running with the string', () => {
       anchor.x += runV / 60;
       stepKite(k, stats, emptyControl(), calm, anchor, 1 / 60, { speed: 1, sensitivity: 1, runV });
     }
+    for (let i = 0; i < after; i++) stepKite(k, stats, emptyControl(), calm, anchor, 1 / 60);
     return k;
   };
   it('the kite follows a flyer who runs sideways', () => {
-    const still = fly(0);
-    const left = fly(-0.5);
-    const right = fly(0.5);
-    expect(left.x).toBeLessThan(still.x - 0.15);
-    expect(right.x).toBeGreaterThan(still.x + 0.15);
+    // The line drags it after you, and it flies back over your head.
+    const still = fly(0, 0.5, 60, 120);
+    const left = fly(-0.5, 0.5, 60, 120);
+    const right = fly(0.5, 0.5, 60, 120);
+    expect(left.x).toBeLessThan(still.x - 0.08);
+    expect(right.x).toBeGreaterThan(still.x + 0.08);
   });
-  it('running away from the kite makes it climb and tightens the string; running towards it lets it sink', () => {
+  it('running away from the kite tightens the string and speeds it up; running towards it slackens the string', () => {
     // Kite to the right of the flyer: running left = away, right = towards.
     const still = fly(0, 1.2, 40);
     const away = fly(-0.5, 1.2, 40);
     const towards = fly(0.5, 1.2, 40);
-    expect(runEffect(-0.5, { x: 1.2, y: 0.8 }, { x: 0.5, y: -0.06 }, 1.2, 0).ay).toBeGreaterThan(0);
-    expect(runEffect(0.5, { x: 1.2, y: 0.8 }, { x: 0.5, y: -0.06 }, 1.2, 0).ay).toBeLessThan(0);
     expect(away.tension).toBeGreaterThan(still.tension);
-    expect(towards.tension).toBeLessThan(still.tension);
-    expect(towards.y).toBeLessThan(away.y);
+    expect(towards.tension).toBeLessThan(still.tension * 0.5);
+    expect(Math.hypot(away.vx, away.vy)).toBeGreaterThan(Math.hypot(still.vx, still.vy));
   });
 });
 

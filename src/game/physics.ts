@@ -1,9 +1,12 @@
 import { clamp } from './rng';
 import { TENSION_HIGH, TENSION_LOW } from './duel';
 import type { WindSample } from './wind';
+import { aeroForce, G, RHO } from '../sim/aero';
+import { PROFILES, type KiteProfile } from '../sim/profiles';
+import type { V3 } from '../sim/vec';
 
 /**
- * Simplified, deterministic kite physics (BRD 7.2).
+ * Deterministic kite physics for battles, using the simulator's aerodynamics.
  *
  * World units: the visible view is 1 unit tall; y points up (0 = bottom edge).
  * The player's hand (string anchor) sits just under the bottom of the view.
@@ -52,6 +55,17 @@ export interface KiteBody {
   pulling: boolean;
   /** Seconds in the air (drives the deterministic wobble). */
   age: number;
+  /** How far downwind of the hand the kite is (world units, into the screen). */
+  z: number;
+  vz: number;
+  /** Turn rate of the nose, rad/s (the nose has inertia). */
+  psiDot: number;
+  /** 0..1: how tight the line is holding the kite right now. */
+  taut: number;
+  /** Real line tension, newtons. */
+  lineN: number;
+  /** Seconds left of a tug's sharp pull on the line. */
+  tugT: number;
 }
 
 export interface Control {
@@ -91,35 +105,6 @@ export interface StepMods {
   runV?: number;
 }
 
-/**
- * What a running flyer does to the kite through the string. Running away from
- * the kite pulls the line tight and makes extra wind over the sail, so the kite
- * climbs (that is how kites are launched); running towards it lets the line go
- * slack, so it sinks and falls back downwind. Either way the line drags the
- * kite after the flyer, more strongly the tighter it is.
- */
-export function runEffect(runV: number, kite: { x: number; y: number }, anchor: { x: number; y: number }, lineLen: number, windX: number) {
-  if (!runV) return { ax: 0, ay: 0, tension: 0 };
-  const rx = kite.x - anchor.x;
-  const ry = kite.y - anchor.y;
-  const d = Math.hypot(rx, ry) || 1;
-  // Speed of the hand away from the kite, along the line.
-  const away = -(runV * rx) / d;
-  const taut = clamp((d / lineLen - 0.6) / 0.4, 0, 1);
-  let ax = runV * 2.4 * (0.35 + 0.65 * taut);
-  let ay = 0;
-  let tension = 0;
-  if (away > 0) {
-    ay += away * 2 * (0.5 + 0.5 * taut);
-    tension = away * 0.9 * (0.4 + 0.6 * taut);
-  } else {
-    ay += away * 1.6;
-    ax += windX * -away * 1.2;
-    tension = away * 0.8;
-  }
-  return { ax, ay, tension };
-}
-
 /** How the kite's condition affects handling. */
 export function damageHandling(damage: number) {
   if (damage >= 75) return { wobble: 0.55, turn: 0.6, steer: 0.7, sink: 0.18 };
@@ -147,8 +132,14 @@ export function newKite(anchor: { x: number; y: number }, lineLen = 1.2): KiteBo
   return {
     x: anchor.x,
     y: anchor.y + 0.45,
+    z: Math.sqrt(Math.max(0, lineLen * lineLen - 0.45 * 0.45)),
+    vz: 0,
+    psiDot: 0,
+    taut: 1,
+    lineN: 0,
+    tugT: 0,
     vx: 0,
-    vy: 0.6,
+    vy: 0.3,
     angle: 0,
     heading: 0,
     lineLen,
@@ -176,15 +167,102 @@ export function angleDiff(a: number, b: number): number {
   return d;
 }
 
+// ---------------------------------------------------------------- real kite flight
+
+/**
+ * Metres per world unit. The view is 1 unit tall, so the sky in view is about
+ * 30 m high, and the HUD's line metres (baseLen × 30) use the same scale.
+ */
+export const UNIT_M = 30;
+const DEG = Math.PI / 180;
+const FIGHTER = PROFILES.find((p) => p.id === 'fighter')!;
+
+/** Fighting line (manja): mass per metre and diameter, as the simulator's line. */
+const LINE_KG_PER_M = 0.001;
+const LINE_DIAM_M = 0.0009;
+
+/** The battle patang's build (shared by every battle kite; stats scale it). */
+export const BATTLE_TUNE = { mass: 0.07, cd0: 0.08, bridle: 26, over: 1.03 };
+
+/** The battle kite's sail, from its stats: the same numbers the simulator uses. */
+export function battleProfile(s: KiteStats): KiteProfile {
+  return {
+    ...FIGHTER,
+    // A battle patang: paper and bamboo, a little heavier than the simulator's
+    // fighter, bridled steeper so it rides firmly on the line instead of floating overhead.
+    mass: BATTLE_TUNE.mass,
+    cd0: BATTLE_TUNE.cd0,
+    bridleDeg: BATTLE_TUNE.bridle,
+    area: FIGHTER.area * (0.85 + 0.3 * s.lift),
+    clK: FIGHTER.clK * (0.9 + 0.25 * s.lift),
+    turnRate: FIGHTER.turnRate * (0.75 + 0.6 * s.agility),
+    stability: FIGHTER.stability + 1.1 * s.stability,
+  };
+}
+
+/**
+ * The real wind behind the battle wind. You stand with the wind at your back
+ * and look downwind, so the main wind blows into the screen (z). Its strength
+ * follows the level's wind (its km/h on the HUD); the sideways part drifts the
+ * whole wind window left or right, and turbulence blows up and down.
+ */
+export function airflow(w: WindSample, rough = 0): V3 {
+  const into = (14 + Math.abs(w.x) * 40) / 3.6;
+  return { x: w.x * 7, y: w.y * 6 + rough * 1.5, z: into };
+}
+
+/** Scales line tension to the duel's 0..1, so steady flight sits in the sweet spot. */
+export const TENSION_K = 1.55;
+/** Line tension (N) that counts as the duel's "sweet spot" middle, for this wind and sail. */
+function tensionRef(p: KiteProfile, air: V3) {
+  return 0.5 * RHO * (air.z * air.z + air.x * air.x) * p.area * 1.1 + p.mass * G;
+}
+
+/** Put the kite back on its line sphere (keeping x and y), downwind of the hand. */
+function onSphere(b: KiteBody, anchor: { x: number; y: number }, k: number) {
+  const rx = b.x - anchor.x;
+  const ry = b.y - anchor.y;
+  const R = b.lineLen * k;
+  b.z = Math.sqrt(Math.max(0, R * R - rx * rx - ry * ry));
+}
+
+/**
+ * Screen scale of the line. A real kite rides high in its wind window (often
+ * 60° up) and reaches straight overhead at the top, so the line's reach is fitted
+ * to the sky in view: the top of the window sits at the top of the screen.
+ * The HUD's line metres stay baseLen × UNIT_M.
+ */
+function metresPerUnit(b: KiteBody, anchor: { x: number; y: number }, ceiling: number) {
+  // The window's top sits just above the top of the sky, so a kite climbing to it
+  // is held there on a tight line instead of flying over and falling back.
+  // Winding the reel changes the real line length (so a short line answers
+  // faster and a long one lags), not the window's shape on screen.
+  const room = Math.max(0.3, (ceiling - anchor.y) * BATTLE_TUNE.over);
+  return (UNIT_M * b.baseLen) / room;
+}
+
 /**
  * Advance one kite by dt seconds. Returns events that happened this step.
  *
- * Flight model: like a real fighter kite (patang), the kite flies where its nose
- * points. Steering turns the nose (at a rate set by agility), and part of the push
- * follows the nose, so turns become swooping arcs instead of instant slides. Wind
- * gives lift and drifts the kite downwind; pulling the string in (khench) adds speed,
- * letting it out (dheel) lets the kite fall back on a slack line. Without air fuel
- * the kite loses lift and slowly sinks.
+ * Flight model: the same laws as the Realistic Kite Simulator (src/sim/). The
+ * kite is a sail on a line, flying in 3D: x across the screen, y up, and z
+ * downwind, away from you (you see the wind window from behind, like a real
+ * flyer). Each moment:
+ *  - the airflow over the sail is the wind minus the kite's own velocity;
+ *  - the bridle holds the sail at an angle to the line, tilted toward the nose,
+ *    so lift (CL = k·sin 2α, with a stall) and drag (CD) act on it, plus gravity;
+ *  - the line only pulls: it holds the kite at its length and its tension is
+ *    whatever force that takes. A slack line can't hold the sail, so it luffs;
+ *  - steering turns the nose (faster in more airflow), and stability rights it.
+ * So the kite flies where its nose points, pulls hardest low in the middle of
+ * the window (the power zone) and slows and floats at the edges and top.
+ * Pulling the line in (khench) makes extra airflow, so the kite speeds up and
+ * climbs; letting it out (dheel) slackens the line, and the kite drifts back
+ * downwind and sinks. Running with the string moves your hand, and the line
+ * drags the kite after it.
+ *
+ * Game rules on top: air fuel (an empty tank weakens the sail), damage, tugs,
+ * dives and the duel tension (0..1) worked out from the real line tension.
  */
 export function stepKite(
   b: KiteBody,
@@ -201,19 +279,25 @@ export function stepKite(
   b.diveCooldown = Math.max(0, b.diveCooldown - dt);
   b.diving = Math.max(0, b.diving - dt);
   b.sinceJump += dt;
+  b.tugT = Math.max(0, (b.tugT ?? 0) - dt);
 
   if (b.crashed > 0) {
     b.crashed -= dt;
     b.slack = false;
     b.pulling = false;
+    b.lineN = 0;
     if (b.crashed <= 0) {
       // Relaunch from the player's hand with a little emergency fuel.
       b.x = anchor.x;
       b.y = anchor.y + 0.4;
       b.vx = 0;
-      b.vy = 0.8;
+      b.vy = 0.3;
+      b.vz = 0;
       b.heading = 0;
+      b.psiDot = 0;
       b.lineLen = b.baseLen;
+      onSphere(b, anchor, UNIT_M / metresPerUnit(b, anchor, bounds.ceiling));
+      b.taut = 1;
       b.crashed = 0;
       b.fuel = Math.max(b.fuel, FUEL.relaunch);
     }
@@ -221,202 +305,228 @@ export function stepKite(
   }
 
   b.age += dt;
+  const Uk = metresPerUnit(b, anchor, bounds.ceiling);
+  const P = battleProfile(s);
   const hadFuel = b.fuel > 0;
   const dmg = damageHandling(mods.damage ?? 0);
   const th = tensionHandling(b.tension);
   const rough = mods.rough ?? 0;
-  const fuelK = hadFuel ? 1 : 0.62;
-  let ax = 0;
-  let ay = -GRAVITY;
+  const air = airflow(wind, rough * Math.sin(b.age * 9 + b.x * 17));
 
-  // Lift: kites climb when wind flows over them; stronger wind = more lift.
-  const windMag = Math.hypot(wind.x, wind.y);
-  ay += (0.78 + 0.3 * s.lift) * (1 + windMag * 0.35) * fuelK - dmg.sink;
-
-  // Wind pushes the kite sideways; turbulence shakes unstable kites more.
-  ax += wind.x * 0.9;
-  ay += wind.y * (1.3 - s.stability);
-
-  // Line control: let out (dheel) or reel back in.
+  // ---- the line: let out (dheel), pull in (khench), tug ----
   b.slack = !!c.dheel;
-  if (b.slack) b.lineLen = Math.min(b.baseLen + 0.28, b.lineLen + dt * 0.5);
-  else b.lineLen = Math.max(b.baseLen, b.lineLen - dt * 0.35);
-
-  // Steering intent, from the finger/hand target or the joystick.
   const pulling = c.boost && hadFuel && !b.slack;
-  const noseMode = c.turn !== undefined && !c.target;
   b.pulling = pulling;
-  // Strong wind makes the kite faster; tension and damage change how well it answers.
-  const windSpeed = 1 + Math.min(0.6, windMag * 0.9);
-  const steerK = (4.5 + 4 * s.agility) * mods.speed * mods.sensitivity * (pulling ? 1.6 : 1) * windSpeed * th.steer * dmg.steer;
+  // Line speed, m/s (+ = paying out). The flyer's hands: pulling draws line in
+  // hand over hand; otherwise they let it slide back to the normal length.
+  let lineV: number;
+  // Line lengths in real metres (the HUD's); positions use the screen fit (Uk).
+  const lenM = b.lineLen * UNIT_M;
+  const baseM = b.baseLen * UNIT_M;
+  // Letting out (dheel): the line runs free off the reel, so it pays out only as
+  // fast as the kite draws it (with a little friction), up to the extra length.
+  const maxM = baseM + 0.28 * UNIT_M;
+  if (b.slack) lineV = 0;
+  else if (b.tugT > 0) lineV = -9;
+  else if (pulling) lineV = lenM > baseM - 0.32 * UNIT_M ? -3.2 * mods.speed : 0;
+  // Line taken in by a pull slips back out only while the kite pulls on it.
+  else lineV = lenM > baseM ? -5 : lenM < baseM && b.taut > 0.8 ? Math.min(1.4, 0.25 * b.lineN) : 0;
+  const returning = !b.slack && !(b.tugT > 0) && !pulling;
+
+  // ---- steering: turn the nose ----
+  // Real-kite steering (turn) spins the nose directly. A finger/hand target or the
+  // stick asks for a direction instead, and the nose is turned toward it.
+  let tIn = 0;
   let sx = 0;
   let sy = 0;
   if (c.target) {
-    let dx = c.target.x - b.x;
-    let dy = c.target.y - b.y;
-    const d = Math.hypot(dx, dy);
-    const maxPull = 1.2;
-    if (d > maxPull) {
-      dx = (dx / d) * maxPull;
-      dy = (dy / d) * maxPull;
-    }
-    sx += dx;
-    sy += dy;
+    sx += c.target.x - b.x;
+    sy += c.target.y - b.y;
   }
   sx += c.steerX * 0.55;
   sy += c.steerY * 0.55;
   const sMag = Math.hypot(sx, sy);
+  const noseMode = c.turn !== undefined && !c.target;
+  if (noseMode) tIn = clamp(c.turn ?? 0, -1, 1);
+  else if (sMag > 0.02) tIn = clamp(angleDiff(Math.atan2(sx, sy), b.heading) * 1.8, -1, 1);
 
-  // The nose turns toward the steering direction; with no input it weathervanes
-  // upright, leaning a little downwind.
-  const want = sMag > 0.02 ? Math.atan2(sx, sy) : clamp(wind.x * 0.5, -0.5, 0.5);
-  const turn = (2.4 + 3.2 * s.agility) * mods.speed * th.turn * dmg.turn * dt;
-  if (noseMode) {
-    const tIn = clamp(c.turn ?? 0, -1, 1);
-    if (Math.abs(tIn) > 0.02) {
-      // Holding a side spins the nose. A slack line spins it fastest (that is how a
-      // patang is turned: ease off, let it spin, then pull when it points right).
-      b.heading += tIn * (1.8 + 2.2 * s.agility) * mods.speed * mods.sensitivity * th.turn * dmg.turn * dt;
-    } else {
-      // Let go and a taut line slowly rights the nose (stable kites faster).
-      const right = (0.35 + 0.9 * s.stability) * (b.slack ? 0.3 : 1) * dt;
-      b.heading += clamp(angleDiff(want, b.heading), -right, right);
-    }
-  } else b.heading += clamp(angleDiff(want, b.heading), -turn, turn);
-  // Fighter kites are twitchy: turbulence knocks the nose about, stable kites less.
-  b.heading += wind.y * (1.25 - s.stability) * dt * 3;
-  // A damaged kite and rough air both shake the nose (deterministic, so replays and
-  // both phones in a Friend Battle see the same thing for the same inputs).
+  const vk = { x: b.vx * Uk, y: b.vy * Uk, z: b.vz * Uk };
+  const airSpeed = Math.hypot(air.x - vk.x, air.y - vk.y, air.z - vk.z);
+  const airK = Math.min(airSpeed, 14) / 5;
+  const looseK = 0.3 + 0.7 * b.taut;
+  // Turning needs airflow over the sail, but a sail with no load on its line
+  // pivots freely (that is how a patang is turned: ease off, let it spin).
+  const spinAir = b.taut * airK + (1 - b.taut) * 1.6;
+  let cmd = tIn * P.turnRate * spinAir * mods.speed * mods.sensitivity * th.turn * dmg.turn * 1.25;
+  // Stability rights the nose (it swings back up); a slack line loses it.
+  if (Math.abs(tIn) < 0.02) cmd += -P.stability * Math.min(airSpeed / 5, 1.6) * looseK * Math.sin(b.heading);
+  // Turbulence, a damaged sail and rough air above buildings knock the nose about
+  // (deterministic, so both phones in a Friend Battle see the same thing).
   const shake = dmg.wobble * Math.sin(b.age * 7.3) * Math.sin(b.age * 2.1 + 1) + rough * (1.3 - s.stability) * Math.sin(b.age * 11 + b.x * 40);
-  b.heading += shake * dt * 5;
-  if (rough > 0) b.vy += rough * Math.sin(b.age * 9 + b.x * 17) * dt * 1.4;
-  b.heading = angleDiff(b.heading, 0);
+  cmd += (wind.y * (1.25 - s.stability) * 3 + shake * 5) * Math.min(1, airSpeed / 4);
+  b.psiDot += (cmd - b.psiDot) * Math.min(1, dt / P.turnLag);
+  b.heading = angleDiff(b.heading + b.psiDot * dt, 0);
 
-  // Half of the steering push is direct, half follows the nose.
-  const hx = Math.sin(b.heading);
-  const hy = Math.cos(b.heading);
-  const along = Math.max(0, sx * hx + sy * hy);
-  if (noseMode) {
-    // The kite flies along its nose, faster in strong wind and when pulled in.
-    // On a loose line it barely drives: it just drifts and spins.
-    const drive = (0.75 + 0.75 * s.agility) * mods.speed * windSpeed * th.steer * dmg.steer * fuelK * (b.slack ? 0.15 : 1) * (pulling ? 1.9 : 1);
-    ax += hx * drive;
-    ay += hy * drive;
-  } else {
-    ax += sx * steerK * 0.5 + hx * along * steerK * 0.55;
-    ay += sy * steerK * 0.5 + hy * along * steerK * 0.55;
-  }
-  if (pulling) {
-    // Pulling the string in drives the kite hard along its nose.
-    ax += hx * 1.6 * mods.speed;
-    ay += hy * 1.6 * mods.speed;
-  }
-  // The flyer running with the string.
-  const run = runEffect(mods.runV ?? 0, b, anchor, b.lineLen, wind.x);
-  ax += run.ax;
-  ay += run.ay * fuelK;
-  if (b.slack) {
-    // On a loose line the kite drifts downwind and sinks.
-    ax += wind.x * 1.1;
-    ay -= 0.35;
-  }
-
-  // Air fuel.
-  b.fuel -= dt * (FUEL.idle + (pulling ? FUEL.pull : 0)) * (mods.fuel ?? 1);
-
-  // Tug: an instant upward jerk on the string.
+  // ---- tug and dive ----
   if (c.jump && b.jumpCooldown <= 0) {
-    const k = hadFuel ? 1 : 0.35;
-    b.vy = Math.max(b.vy, 0) + (0.85 + 0.35 * s.lift) * k;
+    // A sharp jerk on the string: the line snaps in, the nose comes up and the kite surges.
+    b.tugT = hadFuel ? 0.14 : 0.06;
     b.heading *= 0.5;
+    b.psiDot *= 0.3;
     b.jumpCooldown = 0.22;
     b.sinceJump = 0;
     if (hadFuel) b.fuel -= FUEL.tug * (mods.fuel ?? 1);
     ev.jumped = true;
   }
-
-  // Dive: a fast swoop along the steering direction (or the nose).
   if (c.dive && b.diveCooldown <= 0 && hadFuel) {
-    const dxn = sMag > 0.02 ? sx / sMag : hx;
-    const dyn = sMag > 0.02 ? sy / sMag : hy;
-    b.vx += dxn * 1.5;
-    b.vy += dyn * 1.5;
+    // Point the nose and pull hard: the kite swoops that way.
+    const dxn = sMag > 0.02 ? sx / sMag : Math.sin(b.heading);
+    const dyn = sMag > 0.02 ? sy / sMag : Math.cos(b.heading);
     b.heading = Math.atan2(dxn, dyn);
+    b.psiDot = 0;
+    b.tugT = 0.3;
     b.diving = 0.4;
     b.diveCooldown = 1.2;
     b.fuel -= FUEL.dive * (mods.fuel ?? 1);
     ev.dived = true;
   }
+
+  // ---- forces and integration (SI units, sub-stepped like the simulator) ----
+  const fuelK = hadFuel ? 1 : 0.3;
+  const sailK = fuelK * (1 - dmg.sink * 1.5);
+  // The flyer's hand moves when they run (the anchor already moves with them);
+  // the line pulls on the kite relative to the hand.
+  const hand = { x: (mods.runV ?? 0) * Uk, y: 0, z: 0 };
+  let p = { x: (b.x - anchor.x) * Uk, y: (b.y - anchor.y) * Uk, z: b.z * Uk };
+  let v = { ...vk };
+  let L = lenM;
+  const tau = P.mass / (RHO * P.area * (airSpeed + 1) * 1.6);
+  const n = Math.min(24, Math.max(2, Math.ceil(dt / Math.min(0.006, 0.35 * tau))));
+  const h = dt / n;
+  let lineN = 0;
+  for (let i = 0; i < n; i++) {
+    const L2 = L + lineV * h;
+    // Coming back to the normal length, the hands stop right at it.
+    L = returning ? (lineV < 0 ? Math.max(baseM, L2) : Math.min(baseM, L2)) : Math.max(0.3 * UNIT_M, L2);
+    // Sail orientation: from the line direction, the bridle and the nose.
+    const d0 = Math.hypot(p.x, p.y, p.z) || 1e-6;
+    const er = { x: p.x / d0, y: p.y / d0, z: p.z / d0 };
+    let up = { x: -er.x * er.y, y: 1 - er.y * er.y, z: -er.z * er.y };
+    const ul = Math.hypot(up.x, up.y, up.z);
+    up = ul > 1e-3 ? { x: up.x / ul, y: up.y / ul, z: up.z / ul } : { x: 0, y: 0, z: -1 };
+    // Toward screen-right on the window: up × er.
+    const side = { x: up.y * er.z - up.z * er.y, y: up.z * er.x - up.x * er.z, z: up.x * er.y - up.y * er.x };
+    const cs = Math.cos(b.heading);
+    const sn = Math.sin(b.heading);
+    const nose = { x: up.x * cs + side.x * sn, y: up.y * cs + side.y * sn, z: up.z * cs + side.z * sn };
+    const beta = (P.bridleDeg + (1 - b.taut) * 24) * DEG;
+    let nrm = { x: er.x * Math.cos(beta) + nose.x * Math.sin(beta), y: er.y * Math.cos(beta) + nose.y * Math.sin(beta), z: er.z * Math.cos(beta) + nose.z * Math.sin(beta) };
+    const vrel = { x: air.x - v.x, y: air.y - v.y, z: air.z - v.z };
+    const vl = Math.hypot(vrel.x, vrel.y, vrel.z);
+    // A slack line holds nothing: the sail swings flat to the airflow, like a parachute.
+    const loose = 1 - b.taut;
+    if (loose > 0.01 && vl > 1e-3) {
+      nrm = { x: nrm.x * (1 - loose) + (vrel.x / vl) * loose, y: nrm.y * (1 - loose) + (vrel.y / vl) * loose, z: nrm.z * (1 - loose) + (vrel.z / vl) * loose };
+      const nl = Math.hypot(nrm.x, nrm.y, nrm.z) || 1;
+      nrm = { x: nrm.x / nl, y: nrm.y / nl, z: nrm.z / nl };
+    }
+    const a = aeroForce(vrel, nrm, P, sailK * (0.45 + 0.55 * b.taut));
+    // The line's own weight and the wind's drag on it hang on the kite (the same
+    // load as the simulator's line: half its weight, half its drag).
+    const lineW = -0.5 * LINE_KG_PER_M * L * G * b.taut;
+    const lineD = 0.5 * RHO * (air.x * air.x + air.z * air.z) * LINE_DIAM_M * L * 1.1 * 0.5;
+    const au = Math.hypot(air.x, air.z) || 1;
+    const F = {
+      x: a.lift.x + a.drag.x + (air.x / au) * lineD,
+      y: a.lift.y + a.drag.y - P.mass * G + lineW,
+      z: a.lift.z + a.drag.z + (air.z / au) * lineD,
+    };
+    v = { x: v.x + (F.x / P.mass) * h, y: v.y + (F.y / P.mass) * h, z: v.z + (F.z / P.mass) * h };
+    const damp = 1 - 0.05 * h;
+    v = { x: v.x * damp, y: v.y * damp, z: v.z * damp };
+    const sp = Math.hypot(v.x, v.y, v.z);
+    if (sp > 45) v = { x: (v.x * 45) / sp, y: (v.y * 45) / sp, z: (v.z * 45) / sp };
+    p = { x: p.x + v.x * h, y: p.y + v.y * h, z: p.z + v.z * h };
+    // The line only pulls: it holds the kite at its length (moving with the reel).
+    const d = Math.hypot(p.x, p.y, p.z) || 1e-6;
+    const e = { x: p.x / d, y: p.y / d, z: p.z / d };
+    let pulled = false;
+    if (b.slack && d > L && L < maxM) {
+      // Free-running line: it follows the kite out.
+      L = Math.min(maxM, d);
+      lineN += 0.25;
+      if (d <= L) {
+        b.taut += (0.15 - b.taut) * Math.min(1, h / 0.08);
+        continue;
+      }
+    }
+    if (d >= L) {
+      p = { x: e.x * L, y: e.y * L, z: e.z * L };
+      const vr = (v.x - hand.x) * e.x + v.y * e.y + v.z * e.z;
+      if (vr > lineV) {
+        const dv = vr - lineV;
+        v = { x: v.x - e.x * dv, y: v.y - e.y * dv, z: v.z - e.z * dv };
+        lineN += (P.mass * dv) / h;
+      }
+      pulled = true;
+    }
+    b.taut += ((pulled ? 1 : 0) - b.taut) * Math.min(1, h / 0.08);
+  }
+  lineN /= n;
+  b.lineN = lineN;
+  b.lineLen = L / UNIT_M;
+  b.x = anchor.x + p.x / Uk;
+  b.y = anchor.y + p.y / Uk;
+  b.z = p.z / Uk;
+  b.vx = v.x / Uk;
+  b.vy = v.y / Uk;
+  b.vz = v.z / Uk;
+
+  // Air fuel.
+  b.fuel -= dt * (FUEL.idle + (pulling ? FUEL.pull : 0)) * (mods.fuel ?? 1);
   if (hadFuel && b.fuel <= 0) ev.emptied = true;
   b.fuel = clamp(b.fuel, 0, 1);
 
-  b.vx += ax * dt;
-  b.vy += ay * dt;
-
-  // Air drag; stable kites settle faster.
-  const drag = Math.exp(-dt * (1.5 + s.stability * 1.1));
-  b.vx *= drag;
-  b.vy *= drag;
-
-  b.x += b.vx * dt;
-  b.y += b.vy * dt;
-
-  // String constraint: the kite can't get further from the hand than the line.
-  const rx = b.x - anchor.x;
-  const ry = b.y - anchor.y;
-  const dist = Math.hypot(rx, ry);
-  // A kite held down by the top of the sky is still pulling its line straight, so
-  // count the line as fully out once the kite can't climb any further.
-  const effLen = Math.min(b.lineLen, Math.max(0.3, bounds.ceiling - anchor.y - 0.02));
-  const reach = Math.min(1, dist / effLen);
-  let taut = 0;
-  if (dist > b.lineLen && dist > 1e-6) {
-    const nx = rx / dist;
-    const ny = ry / dist;
-    b.x = anchor.x + nx * b.lineLen;
-    b.y = anchor.y + ny * b.lineLen;
-    const radial = b.vx * nx + b.vy * ny;
-    if (radial > 0) {
-      b.vx -= radial * nx;
-      b.vy -= radial * ny;
-      taut = clamp(radial * 1.5, 0, 1);
-    }
-    taut = Math.max(taut, clamp((dist - b.lineLen) * 20 + 0.4, 0, 1));
-  }
-  // String tension: a nearly straight line loaded by wind sits in the sweet spot;
-  // pulling in winds it up (too long = too tight), letting out (Dheel) slackens it.
-  let target = clamp((reach - 0.7) / 0.3, 0, 1) * 0.45 + Math.min(0.3, windMag * 0.5) + taut * 0.25 + (pulling ? 0.45 : 0) + run.tension;
+  // Duel tension 0..1 from the real line tension: about 0.45 when the line is
+  // loaded by the wind, more when pulling or in the power zone, 0 when slack.
+  const ref = tensionRef(P, air);
+  let target = clamp((lineN / ref) * TENSION_K, 0, 1);
   if (b.slack) target *= 0.3;
-  b.tension += (clamp(target, 0, 1) - b.tension) * Math.min(1, dt * (target > b.tension ? 1.6 : 3));
+  b.tension += (target - b.tension) * Math.min(1, dt * (target > b.tension ? 4 : 3));
 
-  // Ceiling: soft bounce at the top of the sky.
+  // Top of the sky and the sides of a fixed arena: the kite is held there, still
+  // on its line (it slides further downwind instead).
+  let held = false;
   if (b.y > bounds.ceiling) {
     b.y = bounds.ceiling;
-    if (b.vy > 0) b.vy *= -0.3;
+    if (b.vy > 0) b.vy *= -0.2;
+    held = true;
   }
-
-  // Sides: keep the kite inside the visible view.
   if (bounds.left != null && b.x < bounds.left) {
     b.x = bounds.left;
-    if (b.vx < 0) b.vx *= -0.3;
+    if (b.vx < 0) b.vx *= -0.2;
+    held = true;
   }
   if (bounds.right != null && b.x > bounds.right) {
     b.x = bounds.right;
-    if (b.vx > 0) b.vx *= -0.3;
+    if (b.vx > 0) b.vx *= -0.2;
+    held = true;
   }
+  if (held) onSphere(b, anchor, UNIT_M / Uk);
 
   // Ground: crash and relaunch.
   if (b.y < bounds.ground) {
     b.y = bounds.ground;
     b.vx = 0;
     b.vy = 0;
+    b.vz = 0;
     b.crashed = 1.1;
     ev.crashed = true;
     b.diving = 0;
   }
 
   // The kite body follows its nose, with a flutter that grows in gusts and on a slack line.
-  const wobble = wind.y * (1 - s.stability) * 0.6 + (b.slack ? Math.sin(b.sinceJump * 9 + b.x * 30) * 0.25 : 0) + shake * 0.35;
+  const wobble = wind.y * (1 - s.stability) * 0.6 + (1 - b.taut) * Math.sin(b.age * 9 + b.x * 30) * 0.3 + shake * 0.35;
   const look = clamp(b.heading, -2.4, 2.4) * 0.9 + wobble;
   b.angle += angleDiff(look, b.angle) * Math.min(1, dt * 9);
   return ev;

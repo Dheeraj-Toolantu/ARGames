@@ -20,14 +20,24 @@ describe('kite physics', () => {
     expect(k.tension).toBeGreaterThan(0.3);
   });
 
-  it('a fingertip jump pushes the kite upward', () => {
+  it('a fingertip jump (tug) snaps the line in: the kite surges and climbs', () => {
     const k = newKite(anchor);
-    k.vy = 0;
+    const ref = newKite(anchor);
+    for (let i = 0; i < 180; i++) {
+      stepKite(k, stats, emptyControl(), calm, anchor, 1 / 60);
+      stepKite(ref, stats, emptyControl(), calm, anchor, 1 / 60);
+    }
     const c = emptyControl();
     c.jump = true;
     const ev = stepKite(k, stats, c, calm, anchor, 1 / 60);
+    stepKite(ref, stats, emptyControl(), calm, anchor, 1 / 60);
     expect(ev.jumped).toBe(true);
-    expect(k.vy).toBeGreaterThan(0.8);
+    for (let i = 0; i < 8; i++) {
+      stepKite(k, stats, emptyControl(), calm, anchor, 1 / 60);
+      stepKite(ref, stats, emptyControl(), calm, anchor, 1 / 60);
+    }
+    expect(Math.hypot(k.vx, k.vy)).toBeGreaterThan(Math.hypot(ref.vx, ref.vy) * 2);
+    expect(k.y).toBeGreaterThan(ref.y);
     // Cooldown stops jump spam on the next frame.
     const ev2 = stepKite(k, stats, c, calm, anchor, 1 / 60);
     expect(ev2.jumped).toBe(false);
@@ -44,12 +54,17 @@ describe('kite physics', () => {
     expect(k.y).toBeGreaterThan(0.2);
   });
 
-  it('steers toward the finger target', () => {
+  it('steers toward the finger target (by turning its nose there)', () => {
     const k = newKite(anchor);
     const c = emptyControl();
-    c.target = { x: 0.8, y: 0.7 };
-    for (let i = 0; i < 180; i++) stepKite(k, stats, c, calm, anchor, 1 / 60);
-    expect(Math.hypot(k.x - 0.8, k.y - 0.7)).toBeLessThan(0.15);
+    // A point inside the wind window (a real kite can't hover at its very edge).
+    c.target = { x: 0.65, y: 0.6 };
+    let best = 9;
+    for (let i = 0; i < 300; i++) {
+      stepKite(k, stats, c, calm, anchor, 1 / 60);
+      best = Math.min(best, Math.hypot(k.x - 0.65, k.y - 0.6));
+    }
+    expect(best).toBeLessThan(0.15);
   });
 
   it('is deterministic for the same inputs', () => {

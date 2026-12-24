@@ -69,3 +69,54 @@ describe('real-kite battle controls (nose steering)', () => {
     expect(k2.x).toBeGreaterThan(0.25);
   });
 });
+
+describe('battle kites fly by the simulator\'s aerodynamics', () => {
+  const B = { ground: GROUND_Y, ceiling: 0.93 };
+  const settle = (k = newKite(anchor, 1.15), s = 4, ctl: Partial<Control> = {}) => {
+    for (let i = 0; i < s / DT; i++) stepKite(k, kite, { ...emptyControl(), turn: 0, ...ctl }, wind, anchor, DT, { speed: 1, sensitivity: 1 }, B);
+    return k;
+  };
+
+  it('the line pulls hardest low in the middle of the window (power zone), least near the top', () => {
+    const top = settle();
+    // Dive into the power zone: nose down, then hold it there with a pull.
+    const low = settle(undefined, 3);
+    let maxN = 0;
+    low.heading = Math.PI;
+    for (let i = 0; i < 0.5 / DT; i++) {
+      stepKite(low, kite, { ...emptyControl(), turn: 0 }, wind, anchor, DT, { speed: 1, sensitivity: 1 }, B);
+      maxN = Math.max(maxN, low.lineN);
+    }
+    expect(top.y).toBeGreaterThan(0.6);
+    expect(maxN).toBeGreaterThan(top.lineN * 2.5);
+  });
+
+  it('stronger wind loads the line more', () => {
+    const light = newKite(anchor, 1.15);
+    const strong = newKite(anchor, 1.15);
+    for (let i = 0; i < 4 / DT; i++) {
+      stepKite(light, kite, emptyControl(), { x: 0.05, y: 0, kmh: 6 }, anchor, DT, { speed: 1, sensitivity: 1 }, B);
+      stepKite(strong, kite, emptyControl(), { x: 0.6, y: 0, kmh: 28 }, anchor, DT, { speed: 1, sensitivity: 1 }, B);
+    }
+    expect(strong.lineN).toBeGreaterThan(light.lineN * 2);
+  });
+
+  it('pulling in makes extra airflow: the line tightens and the kite speeds up', () => {
+    const a = settle();
+    const b = settle();
+    settle(a, 0.6, {});
+    settle(b, 0.6, { boost: true });
+    expect(b.lineN).toBeGreaterThan(a.lineN * 2);
+    expect(b.tension).toBeGreaterThan(0.72);
+  });
+
+  it('a slack line luffs the sail: the kite drifts back downwind and sinks', () => {
+    const k = settle();
+    const z0 = k.z;
+    const y0 = k.y;
+    settle(k, 1.5, { dheel: true });
+    expect(k.z).toBeGreaterThan(z0);
+    expect(k.y).toBeLessThan(y0);
+    expect(k.tension).toBeLessThan(0.3);
+  });
+});
