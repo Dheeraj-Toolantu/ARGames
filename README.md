@@ -13,20 +13,23 @@ npm run dev        # http://localhost:5173 (use the "Network" URL on your phone)
 
 On a phone, the camera only works over **HTTPS**. The easiest way to get HTTPS is GitHub Pages (see [Deploy](#deploy)). `npm run dev` on localhost works for desktop testing.
 
-The on-screen controls follow the same layout as Yodhha: a floating **stick** under your left thumb and a **button cluster** on the right (size and opacity in Settings). Gamepads work too.
+The on-screen controls are the same as in the **Realistic Kite Simulator**, so flying in a battle feels like flying a real patang. The size and opacity of the buttons can be changed in Settings. Gamepads work too.
 
 | Control | Touch | Fingertip tracking (camera) | Keyboard | Gamepad |
 |---|---|---|---|---|
-| Steer | Stick (left thumb), or drag on the sky | Point your index finger | WASD / arrows | Left stick / D-pad |
-| 🪚 Pull (reel in: dart faster, saw harder, burns fuel) | Hold **Pull** | n/a | J | X |
-| ✂️ CUT (battles) | **CUT** (turns green when a clean cut is on) | Pinch thumb + index finger | K (or C) | Y |
-| 🪢 Dheel (let the line out: saw damage mostly blocked, but you can't saw) | Hold **Dheel** | n/a | L | LB / LT |
-| ⬆️ Tug (quick hop up) | **Tug**, or tap the sky | Flick the fingertip up | Space | A |
-| 💨 Dive (fast swoop; CUTs miss you) | **Dive** | n/a | Shift | B |
-| Power-up | Power button (offers the most useful one: 🛡️ / ⚡ / 🧲) | n/a | U (or 1 / 2 / 3) | RB |
+| ◀ ▶ Turn the nose (the kite flies where its nose points) | Hold the **left or right side** of the sky | Point your index finger | A / D, ← / → | Left stick ↔ / D-pad |
+| ⬇ PULL (khench: reel in hard, dart along the nose, saw harder, burns fuel) | Hold **PULL** | n/a | J | X |
+| ⬆️ Tug (a sharp jerk that lifts the kite) | A quick **tap** on PULL | Flick the fingertip up | Space | A |
+| ⬆ RELEASE (dheel: line pays out, the kite spins freely, saw damage mostly blocked, but you can't saw) | Hold **RELEASE** | n/a | L | LB / LT |
+| 🧵 Reel (charkhi): wind the line in or let it out | Spin the **reel**: clockwise winds in. The label shows the metres of line out. | n/a | W / S, ↑ / ↓ | Left stick ↕ / D-pad |
+| ✂️ Cut (battles) | A **fresh PULL** (or a sharp RELEASE) while the strings cross and you have an opening | Pinch thumb + index finger | K (or C) | Y |
+| 💨 Dive | Point the nose down and **PULL** | n/a | Shift | B |
+| Power-up | Power button above RELEASE (offers the most useful one: 🛡️ / ⚡ / 🧲) | n/a | U (or 1 / 2 / 3) | RB |
 | 🔥 Astra (battles: 5 s of double-strength string) | **Astra** when it glows | n/a | I | RT |
-| 🏃 Run left / right | Hold **◀🏃 / ▶🏃** | n/a | Q / E | Right stick |
+| 🏃 Run left / right | Hold **◀🏃 / ▶🏃** above PULL | n/a | Q / E | Right stick |
 | Pause | ❚❚ | | P / Esc | Start |
+
+Holding PULL also winds a little line in, and holding RELEASE lets line out, just as in the simulator. Pulling with the nose pointing at the ground dives, and can crash the kite.
 
 **Air fuel 💨:** kites fly on air fuel. It runs down slowly in flight and faster when you pull, tug or dive. Fly through the swirling **blue wind orbs** to refill. With an empty tank the kite loses lift and sinks; after a crash it relaunches with a little emergency fuel. AI rivals need fuel too.
 
@@ -65,8 +68,8 @@ Battles reward timing and string handling, not button mashing.
 | **Aggressive attack:** hold Pull while the strings cross. A short wind-up, then a strike (your string glows orange; the rival's glows red when it strikes at you). | The opponent can **dodge** it. |
 | **Release string (Dheel)** | The kite moves freely and takes little saw damage, but cannot saw. |
 | **Pull string** | Tension rises and the kite swings round to change direction. |
-| **Quick turn:** whip the nose round suddenly (flick the stick the other way), or Dive. | Avoids a strike or cut. The attacker is left over-extended. |
-| **Counterattack:** CUT during the opening after a dodge. | A clean cut: big damage. CUT without an opening is only a weak "rushed cut" with a long cooldown. |
+| **Quick turn:** whip the nose round suddenly (hold the other side). Turning is fastest on a slack line. | Avoids a strike or cut. The attacker is left over-extended. |
+| **Counterattack:** let go and PULL again (or snap a RELEASE) during the opening after a dodge. | A clean cut: big damage. A critical kite (75%+ damage) can be cut the same way. |
 
 - **String tension meter** (🧵 in the HUD):
   - Slack (< 30%): poor control and a weak saw.
@@ -103,7 +106,7 @@ Settings → **Screen** has three choices:
 - 📲 **Horizontal** (landscape: a wider view of the sky).
 - 🔄 **Auto-rotate**.
 
-The pause menu also has a one-tap **Play vertically / horizontally** switch. On Android the choice locks the screen through `@capacitor/screen-orientation`. In a browser it locks where the browser allows it (installed or fullscreen); otherwise just turn the phone. The in-game layout adapts to both: in landscape the HUD runs along the top edge, the stick and buttons sit at the sides, and the sky fills the middle.
+The pause menu also has a one-tap **Play vertically / horizontally** switch. On Android the choice locks the screen through `@capacitor/screen-orientation`. In a browser it locks where the browser allows it (installed or fullscreen); otherwise just turn the phone. The in-game layout adapts to both: in landscape the HUD runs along the top edge, PULL and RELEASE sit in the bottom corners with the reel between them, and the sky fills the middle.
 
 ### 🎨 Look
 
@@ -226,7 +229,7 @@ These are under **Menu → Training**:
 
 1. **Sky Training:** learn to steer, pull and tug; collect 10 coins.
 2. **Wind Challenge:** gusty, simulated wind; collect 20 coins in 90 s. Power-ups appear.
-3. **Kite Battle:** a 75-second string duel against an AI rival. When the strings cross, the faster, well-tensioned string saws the other. Pull to strike, quick-turn to dodge, and CUT in the opening for a clean cut. Shield blocks it.
+3. **Kite Battle:** a 75-second string duel against an AI rival. When the strings cross, the faster, well-tensioned string saws the other. Pull to strike, quick-turn to dodge, and pull again in the opening for a clean cut. Shield blocks it.
 4. **GPS City Challenge:** fly at 3 parks near you or in a chosen city.
 5. **Champion Cup:** 3 duels in a row against stronger AI rivals.
 

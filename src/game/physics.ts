@@ -68,6 +68,12 @@ export interface Control {
   dheel?: boolean;
   /** Dive in the steering direction this frame. */
   dive?: boolean;
+  /**
+   * Real-kite steering, -1..1 (+ = clockwise): turns the kite's nose, like the
+   * simulator. When set (and there is no target), the kite flies where its nose
+   * points instead of being pushed toward the stick.
+   */
+  turn?: number;
 }
 
 export interface StepMods {
@@ -238,6 +244,7 @@ export function stepKite(
 
   // Steering intent, from the finger/hand target or the joystick.
   const pulling = c.boost && hadFuel && !b.slack;
+  const noseMode = c.turn !== undefined && !c.target;
   b.pulling = pulling;
   // Strong wind makes the kite faster; tension and damage change how well it answers.
   const windSpeed = 1 + Math.min(0.6, windMag * 0.9);
@@ -264,7 +271,18 @@ export function stepKite(
   // upright, leaning a little downwind.
   const want = sMag > 0.02 ? Math.atan2(sx, sy) : clamp(wind.x * 0.5, -0.5, 0.5);
   const turn = (2.4 + 3.2 * s.agility) * mods.speed * th.turn * dmg.turn * dt;
-  b.heading += clamp(angleDiff(want, b.heading), -turn, turn);
+  if (noseMode) {
+    const tIn = clamp(c.turn ?? 0, -1, 1);
+    if (Math.abs(tIn) > 0.02) {
+      // Holding a side spins the nose. A slack line spins it fastest (that is how a
+      // patang is turned: ease off, let it spin, then pull when it points right).
+      b.heading += tIn * (1.8 + 2.2 * s.agility) * mods.speed * mods.sensitivity * th.turn * dmg.turn * dt;
+    } else {
+      // Let go and a taut line slowly rights the nose (stable kites faster).
+      const right = (0.35 + 0.9 * s.stability) * (b.slack ? 0.3 : 1) * dt;
+      b.heading += clamp(angleDiff(want, b.heading), -right, right);
+    }
+  } else b.heading += clamp(angleDiff(want, b.heading), -turn, turn);
   // Fighter kites are twitchy: turbulence knocks the nose about, stable kites less.
   b.heading += wind.y * (1.25 - s.stability) * dt * 3;
   // A damaged kite and rough air both shake the nose (deterministic, so replays and
@@ -278,8 +296,16 @@ export function stepKite(
   const hx = Math.sin(b.heading);
   const hy = Math.cos(b.heading);
   const along = Math.max(0, sx * hx + sy * hy);
-  ax += sx * steerK * 0.5 + hx * along * steerK * 0.55;
-  ay += sy * steerK * 0.5 + hy * along * steerK * 0.55;
+  if (noseMode) {
+    // The kite flies along its nose, faster in strong wind and when pulled in.
+    // On a loose line it barely drives: it just drifts and spins.
+    const drive = (0.75 + 0.75 * s.agility) * mods.speed * windSpeed * th.steer * dmg.steer * fuelK * (b.slack ? 0.15 : 1) * (pulling ? 1.9 : 1);
+    ax += hx * drive;
+    ay += hy * drive;
+  } else {
+    ax += sx * steerK * 0.5 + hx * along * steerK * 0.55;
+    ay += sy * steerK * 0.5 + hy * along * steerK * 0.55;
+  }
   if (pulling) {
     // Pulling the string in drives the kite hard along its nose.
     ax += hx * 1.6 * mods.speed;
@@ -339,7 +365,10 @@ export function stepKite(
   const rx = b.x - anchor.x;
   const ry = b.y - anchor.y;
   const dist = Math.hypot(rx, ry);
-  const reach = Math.min(1, dist / b.lineLen);
+  // A kite held down by the top of the sky is still pulling its line straight, so
+  // count the line as fully out once the kite can't climb any further.
+  const effLen = Math.min(b.lineLen, Math.max(0.3, bounds.ceiling - anchor.y - 0.02));
+  const reach = Math.min(1, dist / effLen);
   let taut = 0;
   if (dist > b.lineLen && dist > 1e-6) {
     const nx = rx / dist;

@@ -698,3 +698,34 @@ img.sil { filter: brightness(0) opacity(0.55) !important; }
 .sim-guide-arrow { font-size: 54px; color: #ffd166; animation: simBob 1s infinite alternate; }
 @keyframes simBob { to { transform: translateY(-10px); } }
 .menu-grid button.sim-hot { background: linear-gradient(180deg, rgba(56, 189, 248, 0.35), rgba(34, 197, 94, 0.3)); border-color: rgba(125, 211, 252, 0.7); }
+
+/* ---------- Real-kite battle pad (same feel as the Kite Simulator) ---------- */
+.pad.rk .rk-steer { position: absolute; left: 0; right: 0; top: calc(var(--band, 90px) + 4px); bottom: 0; pointer-events: auto; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.pad.rk .rk-steer span { position: absolute; top: 44%; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: rgba(10, 8, 40, 0.28); font-size: 22px; color: rgba(255, 255, 255, 0.6); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.4); transition: color 0.12s, transform 0.12s; pointer-events: none; }
+.pad.rk .rk-steer .l { left: max(10px, env(safe-area-inset-left)); }
+.pad.rk .rk-steer .r { right: max(10px, env(safe-area-inset-right)); }
+.pad.rk .rk-steer[data-turn='l'] .l, .pad.rk .rk-steer[data-turn='r'] .r { color: rgba(255, 224, 120, 0.95); transform: scale(1.25); }
+.pad.rk .tb { z-index: 1; }
+.pad.rk .rk-pull, .pad.rk .rk-rel { --s: 86px; --b: 14px; gap: 1px; font-size: calc(24px * var(--bs)); }
+.pad.rk .rk-pull b, .pad.rk .rk-rel b { font-size: calc(11px * var(--bs)); letter-spacing: 0.06em; }
+.pad.rk .rk-pull { right: auto; left: calc(12px * var(--bs) + max(10px, env(safe-area-inset-left))); border-color: #ffcc1a; }
+.pad.rk .rk-rel { --r: 0px; border-color: #9fd8ff; }
+.pad.rk .rk-pull.down { background: radial-gradient(circle, rgba(34, 197, 94, 0.85), rgba(21, 128, 61, 0.65)); border-color: #bbf7d0; }
+.pad.rk .rk-rel.down, .pad.rk .rk-rel.on { background: radial-gradient(circle, rgba(59, 130, 246, 0.85), rgba(30, 64, 175, 0.65)); border-color: #bfdbfe; }
+.pad.rk .rk-reel { --s: 76px; --b: 18px; right: auto; left: 50%; margin-left: calc(-38px * var(--bs)); border: 2px solid rgba(255, 255, 255, 0.35); background: radial-gradient(circle, #8b5a2b 0 22%, #c98b4a 23% 60%, #6b4220 61% 66%, rgba(0, 0, 0, 0.35) 67%); }
+.pad.rk .rk-reel > i { position: absolute; inset: 6px; border-radius: 50%; background: conic-gradient(from 0deg, transparent 0 80deg, rgba(255, 255, 255, 0.35) 80deg 100deg, transparent 100deg 260deg, rgba(255, 255, 255, 0.35) 260deg 280deg, transparent 280deg); pointer-events: none; }
+.pad.rk .rk-reel > span { position: relative; font-size: calc(10px * var(--bs)); pointer-events: none; }
+.pad.rk .rk-reel > em { position: absolute; top: -18px; left: 50%; transform: translateX(-50%); font-style: normal; font-size: 11px; font-weight: 800; white-space: nowrap; padding: 1px 6px; border-radius: 99px; background: rgba(10, 8, 40, 0.6); pointer-events: none; }
+.pad.rk .rk-run { --s: 54px; --b: 112px; right: auto; border-color: #ffd36b; font-size: calc(13px * var(--bs)); }
+.pad.rk .rk-run.l { left: calc(12px * var(--bs) + max(10px, env(safe-area-inset-left))); }
+.pad.rk .rk-run.r { left: calc(72px * var(--bs) + max(10px, env(safe-area-inset-left))); }
+.pad.rk .rk-power { --s: 58px; --r: 0px; --b: 112px; }
+.pad.rk .rk-astra { --s: 58px; --r: 64px; --b: 112px; }
+@media (orientation: landscape) and (max-height: 560px) {
+  .pad.rk .tb { --bs-land: 0.82; }
+  .pad.rk .rk-pull { left: calc(12px + env(safe-area-inset-left)); bottom: max(10px, var(--safe-bot)); }
+  .pad.rk .rk-run { bottom: calc(96px * var(--bs) + max(10px, var(--safe-bot))); }
+  .pad.rk .rk-run.l { left: calc(12px + env(safe-area-inset-left)); }
+  .pad.rk .rk-run.r { left: calc(12px + 52px * var(--bs) + env(safe-area-inset-left)); }
+  .pad.rk .rk-reel { margin-left: calc(-38px * var(--bs) * 0.82); }
+}

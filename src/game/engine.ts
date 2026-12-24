@@ -115,6 +115,8 @@ export interface Hud {
   astraOn: number;
   /** Line let out (Dheel) right now. */
   slack: boolean;
+  /** Line out on the reel, in (game) metres. */
+  lineM: number;
   /** Seconds until Dive can be used again. */
   diveCooldown: number;
   tension: number;
@@ -198,6 +200,9 @@ const RUN = 0.5;
 /** Nose swing (radians per second) that counts as a quick turn. */
 /** Nose swing (rad/s) that counts as a quick turn, if it starts suddenly. */
 const QUICK_TURN_RATE = 2.9;
+/** How far the reel can wind the line in and let it out (view heights). */
+export const LINE_MIN = 0.7;
+export const LINE_MAX = 1.55;
 /** The swing must build up within this long (circling round and round is not a quick turn). */
 const QUICK_TURN_WINDOW = 0.3;
 const DUEL_EVENTS: DuelEvent[] = ['clean-cut', 'rushed-cut', 'strike-hit', 'strike-dodged', 'dodged', 'strike-start'];
@@ -276,6 +281,12 @@ export class Game {
   // On-screen pad (joystick + buttons) and gamepad.
   private stick = { x: 0, y: 0 };
   private held = { pull: false, dheel: false, runL: false, runR: false };
+  /** Real-kite controls: nose turn from the steering zones (-1..1) and the reel (+ = wind in). */
+  private turnIn = 0;
+  private reelIn = 0;
+  private reelKeys = 0;
+  private prevPull = false;
+  private prevRel = false;
   /** Run input for your flyer, -1..1 (buttons, Q/E keys or the right stick). */
   private runIn = 0;
   /** Where each flyer's string hand is on screen (2D), and their looks. */
@@ -492,6 +503,14 @@ export class Game {
   setStick(x: number, y: number) {
     this.stick.x = x;
     this.stick.y = y;
+  }
+  /** Steering zones: -1 = hold left, +1 = hold right (turns the nose). */
+  setTurn(v: number) {
+    this.turnIn = clamp(v, -1, 1);
+  }
+  /** Virtual reel: + winds the line in (shorter), - lets it out. */
+  setReel(v: number) {
+    this.reelIn = clamp(v, -1, 1);
   }
   hold(act: 'pull' | 'dheel' | 'runL' | 'runR', on: boolean) {
     this.held[act] = on;
@@ -746,9 +765,13 @@ export class Game {
     const c = this.ctrl;
     c.target = null;
     const K = (...ks: string[]) => ks.some((k) => this.keys.has(k));
-    c.steerX = (K('arrowright', 'd') ? 1 : 0) - (K('arrowleft', 'a') ? 1 : 0);
-    c.steerY = (K('arrowup', 'w') ? 1 : 0) - (K('arrowdown', 's') ? 1 : 0);
+    // Real-kite steering, like the simulator: left/right turn the nose.
+    c.steerX = 0;
+    c.steerY = 0;
+    c.turn = clamp(this.turnIn + (K('arrowright', 'd') ? 1 : 0) - (K('arrowleft', 'a') ? 1 : 0), -1, 1);
+    this.reelKeys = (K('arrowup', 'w') ? 1 : 0) - (K('arrowdown', 's') ? 1 : 0);
     if (Math.abs(this.stick.x) + Math.abs(this.stick.y) > 0.01) {
+      c.turn = undefined;
       c.steerX = this.stick.x;
       c.steerY = this.stick.y;
     }
@@ -759,6 +782,13 @@ export class Game {
     this.runIn = (this.held.runR || K('e') ? 1 : 0) - (this.held.runL || K('q') ? 1 : 0);
     this.readPad(c);
     if (this.pointer) c.target = this.clientToWorld(this.pointer.x, this.pointer.y);
+    // A fresh pull (khench) or release (dheel) while the strings cross is how a real
+    // kite fighter cuts: it lands as a clean cut when there's an opening.
+    const pullEdge = c.boost && !this.prevPull;
+    const relEdge = !!c.dheel && !this.prevRel;
+    this.prevPull = c.boost;
+    this.prevRel = !!c.dheel;
+    if ((pullEdge || relEdge) && this.bot && this.bf && this.crossPt && cleanCutReady(this.pf, this.bf, true)) this.cutQueued = true;
     const hand = this.cfg.hand;
     if (hand) {
       if (!c.target && hand.state.tip) {
@@ -783,15 +813,15 @@ export class Game {
     if (!pad) return;
     const ax = pad.axes[0] || 0;
     const ay = pad.axes[1] || 0;
-    if (Math.abs(ax) > 0.2) c.steerX = ax;
-    if (Math.abs(ay) > 0.2) c.steerY = -ay;
+    if (Math.abs(ax) > 0.2) c.turn = ax;
+    if (Math.abs(ay) > 0.2) this.reelKeys = -ay;
     // Right stick runs your flyer left and right.
     if (Math.abs(pad.axes[2] || 0) > 0.25) this.runIn = pad.axes[2];
     const B = (i: number) => !!pad.buttons[i]?.pressed;
-    if (B(14)) c.steerX = -1;
-    if (B(15)) c.steerX = 1;
-    if (B(12)) c.steerY = 1;
-    if (B(13)) c.steerY = -1;
+    if (B(14)) c.turn = -1;
+    if (B(15)) c.turn = 1;
+    if (B(12)) this.reelKeys = 1;
+    if (B(13)) this.reelKeys = -1;
     if (B(2)) c.boost = true;
     if (B(4) || B(6)) c.dheel = true;
     const tap = (i: number) => B(i) && !this.padPrev[i];
@@ -869,6 +899,10 @@ export class Game {
     this.roughNow = mods.rough;
     this.astraOn = Math.max(0, this.astraOn - dt);
     if (this.astraOn > 0) mods.speed *= 1.15;
+    // The reel (charkhi): wind in for a short, tight line, let out to fly further.
+    // Like the simulator, holding Pull also winds line in and Release pays it out.
+    const reel = clamp(this.reelIn + this.reelKeys + (c.boost ? 0.7 : 0) - (c.dheel ? 0.9 : 0), -1, 1);
+    if (reel && this.player.crashed <= 0) this.player.baseLen = clamp(this.player.baseLen - reel * dt * 0.32, LINE_MIN, LINE_MAX);
     const ev = stepKite(this.player, this.cfg.kite, c, this.windNow, pa, dt, mods, this.bounds());
     this.runFlyers(dt);
     this.conditionFx(dt);
@@ -1183,7 +1217,7 @@ export class Game {
 
   private duelEffects(wantCut: boolean, crossing: boolean, aEv: DuelEvent[], bEv: DuelEvent[], winner: 'a' | 'b' | null) {
     if (!this.bot) return;
-    if (wantCut && !crossing) this.onToast('Cross strings first, then CUT!');
+    if (wantCut && !crossing) this.onToast('Cross strings first, then pull to cut!');
     const at = this.crossPt ?? { x: this.player.x, y: this.player.y };
     const name = this.cfg.bot?.name ?? 'Rival';
     for (const e of aEv) {
@@ -1204,7 +1238,7 @@ export class Game {
       } else if (e === 'dodged') {
         sfx.power();
         buzz([15, 30, 15], this.cfg.settings.vibration);
-        this.floatText(this.player.x, this.player.y + 0.1, '↺ Dodged! CUT NOW!', '#7dffb0');
+        this.floatText(this.player.x, this.player.y + 0.1, '↺ Dodged! PULL NOW!', '#7dffb0');
       }
     }
     for (const e of bEv) {
@@ -1938,9 +1972,9 @@ export class Game {
         ctx.textAlign = 'center';
         ctx.lineWidth = 5;
         ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-        ctx.strokeText('✂️ CUT!', x, y - r * 1.6);
+        ctx.strokeText('✂️ PULL!', x, y - r * 1.6);
         ctx.fillStyle = '#7dffb0';
-        ctx.fillText('✂️ CUT!', x, y - r * 1.6);
+        ctx.fillText('✂️ PULL!', x, y - r * 1.6);
       }
       const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 2.6);
       glow.addColorStop(0, `rgba(${col},0.55)`);
@@ -2155,6 +2189,7 @@ export class Game {
       astra: this.astra,
       astraOn: this.astraOn,
       slack: this.player.slack,
+      lineM: Math.round(this.player.baseLen * 30),
       diveCooldown: this.player.diveCooldown,
       tension: this.player.tension,
       powers: { ...this.powers },
