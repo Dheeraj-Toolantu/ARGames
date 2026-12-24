@@ -190,6 +190,36 @@ Nearby Players uses Firebase **Anonymous Auth** and two Firestore collections, `
 
 The Firebase free (Spark) plan allows 50,000 reads and 20,000 writes a day. Each sharing player writes about 120 times an hour, so this covers a small test group; a larger launch needs the Blaze (pay-as-you-go) plan.
 
+## 🌬️ Realistic Kite Simulator
+
+Menu → **Realistic Kite Simulator**. This is a separate mode from the battles, and the battle physics is unchanged. It follows the *Realistic AR Kite Flying Simulator* BRD/FRS, built in this app's TypeScript stack instead of Unity.
+
+- **Physics (`src/sim/`).** SI units at a fixed 120 Hz step. Lift and drag come from the angle of attack, with a gradual stall. The line stretches, sags, only pulls and can snap. There is gravity and a tail. The wind field has gusts, turbulence, veer, height shear, wind shadow behind obstacles and scripted lulls or gusts. Every number on screen is labelled **simulated**.
+- **Seven kites:** Diamond Patang, Fighter, Rokkaku, Delta, Box, Parafoil and Stunt. Each has its own mass, area, lift, drag, stall angle, bridle, stability, turn rate and line load.
+- **Controls.** Steer by touching the left or right side, or by tilting the phone. Use Pull, Release, the virtual reel or the keyboard. Beginner assist adds a slip clutch that pays out line before it can snap.
+- **Modes:**
+  - Free Flight in 3D or AR
+  - Training Academy: 8 lessons, from basics to landing
+  - Precision Challenges: ring courses against the clock
+  - Kite Festival, with AI kites
+- **Obstacles.** Trees and buildings. A kite can brush a tree, get tangled and be tugged free by pulling and releasing.
+- **Scoring.** Weighted skill score: stability 25, altitude 15, string 20, wind 20, manoeuvres 10, safety 10. The summary explains each part, and parts that weren't tested are left out and the rest re-weighted.
+- **Progression.** Ranks from Beginner to World Champion, cosmetic-only unlocks, and daily and weekly missions. Saved on the device.
+- **AR flow:**
+  1. Safety screen
+  2. Sky scan with camera, motion, light and steadiness checks
+  3. Set the launch direction
+  4. Flight
+
+  Losing tracking (sensors stop, a dark camera, walking, or the app hidden) freezes the flight and points the player back. AR always has a "Play in 3D" fallback.
+
+**Honest limits.**
+- The WebView has no ARCore depth or plane anchors. Trees and buildings in AR are *estimated* from the camera's sky detection at a distance the player picks, and occlusion is only shown where that estimate is confident.
+- The wind is simulated, not measured.
+- Analytics (FR-029) and multiplayer flying (FR-030) are not built yet.
+
+Tests: `tests/sim.test.ts` covers the physics acceptance criteria and `tests/sim-game.test.ts` covers lessons, scoring, tracking, occlusion and progression.
+
 ## Training stages
 
 These are under **Menu → Training**:

@@ -25,6 +25,7 @@ import { PROTOCOL_VERSION, type NetKite, type NetMsg, type NetPlayer } from './n
 import type { NetLink } from './game/engine';
 import { Nearby, cellsFor, fuzz, newSessionId, relayTransport, type NearbyMsg, type NearbyPlayer } from './net/nearby';
 import { FIREBASE_CONFIG } from './net/firebase-config';
+import { openSimulator } from './sim/screens';
 
 // ---------------------------------------------------------------- state
 
@@ -225,6 +226,34 @@ function afterSignIn() {
 /** Main screen: the location-based Sky Map. */
 function home() {
   skyMap();
+}
+
+/** The Realistic Kite Flying Simulator (3D and AR, physics-based). */
+function simulator() {
+  openSimulator({
+    show: (html, opts) => show(html, opts),
+    home,
+    toast,
+    cleanup: (fn) => S.cleanup.push(fn),
+    vibrate: () => S.save.settings.vibration,
+    lowPower: () => S.save.settings.lowPower,
+    openCamera: async () => {
+      try {
+        if (!S.stream || !S.video) {
+          S.stream = await openCamera('environment');
+          S.video = await attachVideo(S.stream);
+        }
+        return S.video;
+      } catch (e) {
+        console.warn(e);
+        stopCamera();
+        return null;
+      }
+    },
+    video: () => S.video,
+    stopCamera,
+    requestMotion: () => requestMotionPermission(true),
+  });
 }
 
 /** The original 5-level training campaign. */
@@ -1925,7 +1954,8 @@ function spawnAlerts(wild: WildKite[]) {
     wild.filter((w) => w.id !== TUTORIAL_KITE_ID),
     Date.now(),
   );
-  if (!fresh.length || document.hidden || CATCH.enc) return;
+  // No pop-ups while flying the simulator (it has its own focus and sounds).
+  if (!fresh.length || document.hidden || CATCH.enc || app.querySelector('.sim, .sim-scan')) return;
   if (document.querySelector('.game')) return; // never interrupt a battle
   const best = fresh.sort((a, b) => RARITY_RANK[b.species.rarity] - RARITY_RANK[a.species.rarity] || distTo(a) - distTo(b))[0];
   kiteAlert(best, fresh.length);
@@ -2514,6 +2544,7 @@ function menuSheet() {
     </div>
     <div class="menu-grid">
       <button data-m="friends" class="hot"><span>🤝</span>Friend Battle</button>
+      <button data-m="sim" class="hot sim-hot"><span>🌬️</span>Realistic Kite Simulator</button>
       <button data-m="campaign"><span>🎯</span>Training</button>
       <button data-m="dex"><span>📖</span>Kite Dex</button>
       <button data-m="shop"><span>🪁</span>Kite Shop</button>
@@ -2535,6 +2566,7 @@ function menuSheet() {
   );
   const acts: Record<string, () => void> = {
     friends: () => friendBattle(),
+    sim: simulator,
     campaign,
     dex: () => dexScreen('dex'),
     shop: () => kiteScreen(home),
@@ -3472,6 +3504,8 @@ const nativeApp = !!(window as unknown as { Capacitor?: { isNativePlatform?: () 
 // Android hardware back button: close sheets, pause games, go back a screen.
 if (nativeApp) {
   void CapApp.addListener('backButton', () => {
+    const simResume = app.querySelector<HTMLElement>('.sim-over:not([hidden]) [data-resume]');
+    if (simResume) return simResume.click();
     const overlay = app.querySelector('.overlay');
     if (overlay) {
       const resume = overlay.querySelector<HTMLElement>('#resume');
