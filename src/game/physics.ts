@@ -168,7 +168,7 @@ export function newKite(anchor: { x: number; y: number }, lineLen = 1.2): KiteBo
 /** How high the helper holds the kite over the ground before launch (screen units, ≈ 2.4 m). */
 export const LAUNCH_H = 0.08;
 /** Line let out for the launch (the helper walks it out downwind), screen units. */
-export const LAUNCH_LEN = 0.9;
+export const LAUNCH_LEN = 1.65;
 
 /**
  * The helper holds the kite downwind of you, low over the ground, on a short
@@ -305,9 +305,15 @@ function metresPerUnit(b: KiteBody, anchor: { x: number; y: number }, ceiling: n
   return (UNIT_M * len) / (room * skyFill(len));
 }
 
-/** Shortest and longest line on the reel (screen units; ×30 = metres). */
-export const LINE_MIN = 0.6;
-export const LINE_MAX = 3.2;
+/**
+ * Shortest and longest fighting line on the reel (screen units; ×30 = metres):
+ * kites fight 60 to 90 m out. After a launch the line is shorter while it pays
+ * out up to the reel's length.
+ */
+export const LINE_MIN = 2.0;
+export const LINE_MAX = 3.0;
+/** The normal battle line: 80 m. */
+export const LINE_BATTLE = 80 / 30;
 /** The normal battle line (35 m). */
 export const LINE_REF = 1.15;
 
@@ -409,7 +415,8 @@ export function stepKite(
   // Letting out (dheel): the line runs free off the reel, so it pays out only as
   // fast as the kite draws it (with a little friction), up to the extra length.
   const maxM = Math.min(LINE_MAX, b.baseLen + 0.28) * UNIT_M;
-  const minM = Math.max(LINE_MIN, b.baseLen - 0.32) * UNIT_M;
+  // While the line is still paying out after a launch, a pull draws in what is out.
+  const minM = (b.lineLen < LINE_MIN ? Math.max(0.6, b.lineLen - 0.32) : Math.max(LINE_MIN, b.baseLen - 0.32)) * UNIT_M;
   if (b.slack) lineV = 0;
   else if (b.tugT > 0) lineV = -9;
   // Khench: hand over hand, in strokes (fast draw, short reach for the next grip).
@@ -568,13 +575,16 @@ export function stepKite(
       if (braking && vr > 0) {
         // Brake force a little under the line's normal pull: the kite slips it slowly.
         // A flyer holds the line harder when the kite gets low (e.y = sin of its height).
-        const brakeN = (0.09 * tensionRef(P, air) + 0.1) * (1 + 4 * clamp((0.62 - e.y) / 0.25, 0, 1));
+        // Right after a launch the flyer lets the line run freely up to fighting
+        // length (a light brake), still holding it when the kite gets low.
+        const climb = b.lineLen < LINE_MIN && e.y > 0.55;
+        const brakeN = (0.09 * tensionRef(P, air) + 0.1) * (climb ? 0.45 : 1) * (1 + 4 * clamp((0.62 - e.y) / 0.25, 0, 1));
         const dvMax = (brakeN * h) / P.mass;
         const dv = Math.min(vr, dvMax);
         v = { x: v.x - e.x * dv, y: v.y - e.y * dv, z: v.z - e.z * dv };
         lineN += (P.mass * dv) / h;
         // What the brake could not stop runs off the reel.
-        L = Math.min(baseM, L + Math.min(8, vr - dv) * h);
+        L = Math.min(baseM, L + Math.min(climb ? 16 : 8, vr - dv) * h);
       } else if (vr > lineV) {
         const dv = vr - lineV;
         v = { x: v.x - e.x * dv, y: v.y - e.y * dv, z: v.z - e.z * dv };

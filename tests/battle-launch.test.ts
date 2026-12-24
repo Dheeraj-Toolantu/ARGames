@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyControl, holdForLaunch, launchKite, newKite, stepKite, GROUND_Y, LAUNCH_H, type Control } from '../src/game/physics';
+import { emptyControl, holdForLaunch, launchKite, newKite, stepKite, GROUND_Y, LAUNCH_H, LINE_BATTLE, LINE_MIN, type Control } from '../src/game/physics';
 import { KITES } from '../src/data';
 
 const kite = KITES[0];
@@ -8,7 +8,7 @@ const DT = 1 / 60;
 const B = { ground: GROUND_Y, ceiling: 0.93 };
 
 function launchIn(w: { x: number; y: number; kmh: number }, s: number, ctl: (t: number) => Partial<Control> = () => ({})) {
-  const k = newKite(anchor, 1.15);
+  const k = newKite(anchor, LINE_BATTLE);
   holdForLaunch(k, anchor, B);
   for (let i = 0; i < 30; i++) stepKite(k, kite, { ...emptyControl(), turn: 0 }, w, anchor, DT, { speed: 1, sensitivity: 1 }, B);
   const y0 = k.y;
@@ -24,7 +24,7 @@ function launchIn(w: { x: number; y: number; kmh: number }, s: number, ctl: (t: 
 
 describe('battle launch, like the simulator', () => {
   it('a held kite waits low over the ground, counts as down and does not fall', () => {
-    const k = newKite(anchor, 1.15);
+    const k = newKite(anchor, LINE_BATTLE);
     holdForLaunch(k, anchor, B);
     for (let i = 0; i < 120; i++) stepKite(k, kite, { ...emptyControl(), boost: true, turn: 1 }, { x: 0.1, y: 0, kmh: 12 }, anchor, DT, { speed: 1, sensitivity: 1 }, B);
     expect(k.ready).toBe(true);
@@ -49,8 +49,15 @@ describe('battle launch, like the simulator', () => {
     expect(b.k.y).toBeGreaterThan(a.k.y);
   });
 
+  it('after a launch the line runs out to fighting length (60 m) and on to the reel', () => {
+    const { k, crashes } = launchIn({ x: 0.12, y: 0, kmh: 14 }, 25);
+    expect(crashes).toBe(0);
+    expect(k.lineLen).toBeGreaterThan(LINE_MIN);
+    expect(k.lineLen * 30).toBeGreaterThan(75);
+  });
+
   it('a crashed kite is picked up again for the next launch', () => {
-    const k = newKite(anchor, 1.15);
+    const k = newKite(anchor, LINE_BATTLE);
     k.y = GROUND_Y + 0.001;
     k.vy = -1;
     stepKite(k, kite, emptyControl(), { x: 0.1, y: 0, kmh: 12 }, anchor, DT, { speed: 1, sensitivity: 1 }, B);

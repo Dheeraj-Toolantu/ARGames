@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyControl, farScale, newKite, skyFill, stepKite, GROUND_Y, LINE_MAX, LINE_MIN, type Control } from '../src/game/physics';
+import { emptyControl, farScale, newKite, skyFill, stepKite, GROUND_Y, LINE_BATTLE, LINE_MAX, LINE_MIN, type Control } from '../src/game/physics';
 import { KITES } from '../src/data';
 
 const kite = KITES[0];
@@ -7,7 +7,7 @@ const anchor = { x: 0, y: -0.06 };
 const wind = { x: 0.08, y: 0, kmh: 12 };
 const DT = 1 / 60;
 
-function fly(seconds: number, ctl: (t: number) => Partial<Control>, k = newKite(anchor, 1.15)) {
+function fly(seconds: number, ctl: (t: number) => Partial<Control>, k = newKite(anchor, LINE_BATTLE)) {
   let crashes = 0;
   const path: { x: number; y: number; h: number }[] = [];
   for (let i = 0; i < seconds / DT; i++) {
@@ -27,22 +27,22 @@ describe('real-kite battle controls (nose steering)', () => {
   });
 
   it('holding a side turns the nose that way, and the kite follows it', () => {
-    const k0 = newKite(anchor, 1.15);
-    fly(3, () => ({}), k0);
+    const k0 = newKite(anchor, LINE_BATTLE);
+    fly(12, () => ({}), k0);
     const x0 = k0.x;
     // As in the simulator, a held turn leans the kite over (it doesn't spin round)
     // and it drifts that way while you hold it.
     const { k, path } = fly(1.3, () => ({ turn: 1, boost: true }), k0);
     expect(path[path.length - 1].h).toBeGreaterThan(0.6); // nose now points right
     expect(path[path.length - 1].h).toBeLessThan(1.7); // leaning, not looping
-    expect(k.x).toBeGreaterThan(x0 + 0.1); // it flew to the right
+    expect(k.x).toBeGreaterThan(x0 + 0.06); // it flew to the right (slower out at 80 m)
   });
 
   it('a slack line (release) spins the nose faster than a taut one', () => {
-    const a = newKite(anchor, 1.15);
-    const b = newKite(anchor, 1.15);
-    fly(3, () => ({}), a);
-    fly(3, () => ({}), b);
+    const a = newKite(anchor, LINE_BATTLE);
+    const b = newKite(anchor, LINE_BATTLE);
+    fly(12, () => ({}), a);
+    fly(12, () => ({}), b);
     const h0a = a.heading;
     const h0b = b.heading;
     fly(1.2, () => ({ dheel: true }), a);
@@ -54,8 +54,8 @@ describe('real-kite battle controls (nose steering)', () => {
   });
 
   it('pointing the nose down and pulling dives fast (and can crash)', () => {
-    const k = newKite(anchor, 1.15);
-    fly(4, () => ({}), k);
+    const k = newKite(anchor, LINE_BATTLE);
+    fly(12, () => ({}), k);
     const y0 = k.y;
     // Spin the nose round to point at the ground, then pull.
     fly(1.2, () => ({ turn: 1, dheel: true }), k);
@@ -66,15 +66,15 @@ describe('real-kite battle controls (nose steering)', () => {
   });
 
   it('the old stick/target steering still works (bot and hand tracking use it)', () => {
-    const k = newKite(anchor, 1.15);
-    const { k: k2 } = fly(3, () => ({ turn: undefined, target: { x: 0.5, y: 0.7 } }), k);
+    const k = newKite(anchor, LINE_BATTLE);
+    const { k: k2 } = fly(8, () => ({ turn: undefined, target: { x: 0.5, y: 0.7 } }), k);
     expect(k2.x).toBeGreaterThan(0.25);
   });
 });
 
 describe('battle kites fly by the simulator\'s aerodynamics', () => {
   const B = { ground: GROUND_Y, ceiling: 0.93 };
-  const settle = (k = newKite(anchor, 1.15), s = 4, ctl: Partial<Control> = {}) => {
+  const settle = (k = newKite(anchor, LINE_BATTLE), s = 12, ctl: Partial<Control> = {}) => {
     for (let i = 0; i < s / DT; i++) stepKite(k, kite, { ...emptyControl(), turn: 0, ...ctl }, wind, anchor, DT, { speed: 1, sensitivity: 1 }, B);
     return k;
   };
@@ -82,7 +82,7 @@ describe('battle kites fly by the simulator\'s aerodynamics', () => {
   it('the line pulls hardest low in the middle of the window (power zone), least near the top', () => {
     const top = settle();
     // Dive into the power zone: nose down, then hold it there with a pull.
-    const low = settle(undefined, 3);
+    const low = settle(undefined, 9);
     let maxN = 0;
     low.heading = Math.PI;
     for (let i = 0; i < 0.5 / DT; i++) {
@@ -94,8 +94,8 @@ describe('battle kites fly by the simulator\'s aerodynamics', () => {
   });
 
   it('stronger wind loads the line more', () => {
-    const light = newKite(anchor, 1.15);
-    const strong = newKite(anchor, 1.15);
+    const light = newKite(anchor, LINE_BATTLE);
+    const strong = newKite(anchor, LINE_BATTLE);
     for (let i = 0; i < 4 / DT; i++) {
       stepKite(light, kite, emptyControl(), { x: 0.05, y: 0, kmh: 6 }, anchor, DT, { speed: 1, sensitivity: 1 }, B);
       stepKite(strong, kite, emptyControl(), { x: 0.6, y: 0, kmh: 28 }, anchor, DT, { speed: 1, sensitivity: 1 }, B);
@@ -108,7 +108,7 @@ describe('battle kites fly by the simulator\'s aerodynamics', () => {
     const b = settle();
     settle(a, 0.6, {});
     settle(b, 0.6, { boost: true });
-    expect(b.lineN).toBeGreaterThan(a.lineN * 2);
+    expect(b.lineN).toBeGreaterThan(a.lineN * 1.4);
     expect(b.tension).toBeGreaterThan(0.72);
   });
 
@@ -133,12 +133,14 @@ describe('the reel: line length and a kite flying far away', () => {
     expect(farScale(0.7)).toBeGreaterThan(farScale(1.15));
     expect(skyFill(0.7)).toBeLessThan(skyFill(1.15));
     expect(skyFill(LINE_MAX)).toBeLessThanOrEqual(1);
-    expect(LINE_MAX * 30).toBeGreaterThanOrEqual(90);
-    expect(LINE_MIN).toBeLessThan(1.15);
+    // Battle kites fight 60 to 90 m out, on an 80 m line.
+    expect(Math.round(LINE_MIN * 30)).toBe(60);
+    expect(Math.round(LINE_MAX * 30)).toBe(90);
+    expect(Math.round(LINE_BATTLE * 30)).toBe(80);
   });
 
   it('letting line out on the reel runs it out under load: the kite goes far away and keeps flying', () => {
-    const k = newKite(anchor, 1.15);
+    const k = newKite(anchor, LINE_MIN);
     for (let i = 0; i < 4 / DT; i++) step(k);
     const y0 = k.y;
     const z0 = k.z * (k.uk ?? 0);
@@ -151,14 +153,14 @@ describe('the reel: line length and a kite flying far away', () => {
       expect(k.taut).toBeGreaterThan(0.5); // the brake keeps the line tight
     }
     expect(crashes).toBe(0);
-    expect(k.lineLen * 30).toBeGreaterThan(35 + 15);
+    expect(k.lineLen * 30).toBeGreaterThan(60 + 15);
     expect(minY).toBeGreaterThan(y0 - 0.25);
     expect(k.z * (k.uk ?? 0)).toBeGreaterThan(z0 + 10); // metres further downwind
   });
 
   it('a stronger wind takes line out faster', () => {
     const run = (wx: number) => {
-      const k = newKite(anchor, 1.15);
+      const k = newKite(anchor, LINE_MIN);
       const w = { x: wx, y: 0, kmh: 0 };
       for (let i = 0; i < 4 / DT; i++) step(k, w);
       for (let i = 0; i < 6 / DT; i++) {
@@ -171,11 +173,11 @@ describe('the reel: line length and a kite flying far away', () => {
   });
 
   it('winding in shortens the line quickly and brings the kite close', () => {
-    const k = newKite(anchor, 2);
+    const k = newKite(anchor, LINE_MAX);
     for (let i = 0; i < 4 / DT; i++) step(k);
-    k.baseLen = 0.8;
+    k.baseLen = LINE_MIN;
     for (let i = 0; i < 3 / DT; i++) step(k);
-    expect(k.lineLen).toBeLessThan(0.95);
+    expect(k.lineLen).toBeLessThan(LINE_MIN + 0.15);
   });
 
   it('a kite on a long line crosses the sky more slowly than on a short one', () => {
@@ -193,6 +195,6 @@ describe('the reel: line length and a kite flying far away', () => {
       }
       return s + 0 * x0;
     };
-    expect(cross(2.6)).toBeLessThan(cross(0.8));
+    expect(cross(LINE_MAX)).toBeLessThan(cross(LINE_MIN));
   });
 });

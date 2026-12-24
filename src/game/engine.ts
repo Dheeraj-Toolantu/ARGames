@@ -7,7 +7,7 @@ import type { HandTracker } from '../input/hand';
 import { sfx, buzz } from '../audio';
 import { makeRng, clamp } from './rng';
 import { Wind, type WindSample } from './wind';
-import { angleDiff, emptyControl, farScale, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, LINE_MAX, LINE_MIN, type Control, type KiteBody, holdForLaunch, launchKite } from './physics';
+import { angleDiff, emptyControl, farScale, newKite, speedOf, stepKite, GROUND_Y, CEILING_Y, LINE_BATTLE, LINE_MAX, LINE_MIN, type Control, type KiteBody, holdForLaunch, launchKite } from './physics';
 import { KiteTail } from './tail';
 import { drawFlyer, lookFor, type FlyerLook } from './flyer';
 import { cleanCutReady, conditionOf, duelTick, isStyle, newFighter, sawRate, segmentIntersection, STYLES, TENSION_LOW, tensionZone, type Condition, type DuelEvent, type Fighter, type Pt, type Style, type TensionZone } from './duel';
@@ -71,6 +71,11 @@ export interface GameResult {
 }
 
 export interface Hud {
+  /**
+   * In a fight: metres of line still to let out before the kites can fight
+   * (both must be up on 60 m or more); 0 once they can.
+   */
+  toFight: number;
   /** Your kite is held for launch: show the LAUNCH button. */
   canLaunch: boolean;
   /** 360° sky on. */
@@ -207,7 +212,7 @@ const QUICK_TURN_RATE = 1.15;
 /** How far the reel can wind the line in and let it out (view heights). */
 export { LINE_MIN, LINE_MAX };
 /** Each fighting style's line length for an AI rival (×30 = metres). */
-const BOT_LINE: Record<Style, number> = { aggressive: 0.95, tactical: 1.2, defensive: 1.5 };
+const BOT_LINE: Record<Style, number> = { aggressive: 66 / 30, tactical: 78 / 30, defensive: 88 / 30 };
 /** The swing must build up within this long (circling round and round is not a quick turn). */
 const QUICK_TURN_WINDOW = 0.5;
 const DUEL_EVENTS: DuelEvent[] = ['clean-cut', 'rushed-cut', 'strike-hit', 'strike-dodged', 'dodged', 'strike-start'];
@@ -219,6 +224,8 @@ const KITE_RADIUS = 0.055;
  * look far out in the sky, about as big as the simulator shows a kite on its line.
  */
 export const FAR_DRAW = 0.6;
+/** Drawn size for a kite on this much line, relative to the normal 80 m battle line. */
+const farRel = (len: number) => farScale(len) / farScale(LINE_BATTLE);
 /** Pickup range for those smaller rewards: a little more than they look, so they stay easy to grab. */
 const PICK_K = 0.85;
 
@@ -362,14 +369,14 @@ export class Game {
     }
     this.pax0 = this.pax;
     this.bax0 = this.bax;
-    this.player = newKite(this.playerAnchor(), 1.15);
+    this.player = newKite(this.playerAnchor(), LINE_BATTLE);
     this.pf = newFighter(cfg.kite.stringControl, cfg.style ?? 'tactical');
     if (cfg.bot) {
       this.botDef = cfg.botKite ?? kiteById(cfg.bot.kite);
       this.bf = newFighter(this.botDef.stringControl, isStyle(cfg.botStyle) ? cfg.botStyle : 'tactical');
       // Rivals fly their own line: an aggressive fighter a short, quick one; a
       // defensive one far out, high and small. (A remote friend's is synced.)
-      this.bot = newKite(this.botAnchor(), cfg.net ? 1.15 : BOT_LINE[this.bf.style]);
+      this.bot = newKite(this.botAnchor(), cfg.net ? LINE_BATTLE : BOT_LINE[this.bf.style]);
       this.bot.x += 0.1;
     }
     // Like the simulator, every kite starts held up by a helper, waiting for LAUNCH.
@@ -537,6 +544,8 @@ export class Game {
     return true;
   }
   private readyFor = 0;
+  /** Both kites are out 60 m or more, so the strings can fight. */
+  private fightReady = false;
   private botReadyFor = 0;
   private launchQueued = false;
   /** A steady 0..1 from the seed (the rival's launch delay). */
@@ -972,13 +981,14 @@ export class Game {
     if (reel && this.player.crashed <= 0) {
       const p = this.player;
       // The reel stays just ahead of the line actually out, so it stops when you stop.
-      p.baseLen = clamp(p.baseLen - reel * dt * 0.4, Math.max(LINE_MIN, p.lineLen - 0.12), Math.min(LINE_MAX, p.lineLen + 0.12));
+      // (Still paying out after a launch: the reel just sets how far it will go.)
+      p.baseLen = p.lineLen < LINE_MIN ? clamp(p.baseLen - reel * dt * 0.4, LINE_MIN, LINE_MAX) : clamp(p.baseLen - reel * dt * 0.4, Math.max(LINE_MIN, p.lineLen - 0.12), Math.min(LINE_MAX, p.lineLen + 0.12));
     }
     const ev = stepKite(this.player, this.cfg.kite, c, this.windNow, pa, dt, mods, this.bounds());
     // Line pulled in (khench) stays in, and line given out (dheel) stays out:
     // the charkhi takes up the difference, as in a real fight.
     const k = this.player;
-    if (k.pulling && k.lineLen < k.baseLen) k.baseLen = Math.max(LINE_MIN, k.lineLen);
+    if (k.pulling && k.lineLen >= LINE_MIN && k.lineLen < k.baseLen) k.baseLen = Math.max(LINE_MIN, k.lineLen);
     if (k.slack && k.lineLen > k.baseLen) k.baseLen = Math.min(LINE_MAX, k.lineLen);
     this.runFlyers(dt);
     this.conditionFx(dt);
@@ -1264,7 +1274,9 @@ export class Game {
     const pa = this.playerAnchor();
     const ba = this.botAnchor();
     const alive = this.player.crashed <= 0 && this.bot.crashed <= 0;
-    this.crossPt = alive ? segmentIntersection(pa, this.player, ba, this.bot) : null;
+    // Kites fight only once both are up in the sky on 60 m of line or more.
+    this.fightReady = alive && this.player.lineLen >= LINE_MIN - 0.01 && this.bot.lineLen >= LINE_MIN - 0.01;
+    this.crossPt = this.fightReady ? segmentIntersection(pa, this.player, ba, this.bot) : null;
     const crossing = this.crossPt != null;
     this.pf.speedMod = (this.active.speed > 0 ? 1.4 : 1) * (this.astraOn > 0 ? 1.8 : 1);
     this.pf.tension = this.player.tension;
@@ -1422,7 +1434,7 @@ export class Game {
       this.bax += wrapC(target - this.bax) * Math.min(1, dt * 18);
     }
     // Their line length, so a friend flying far out looks far away here too.
-    if (typeof r.ln === 'number' && Number.isFinite(r.ln)) bot.lineLen = clamp(r.ln, LINE_MIN, LINE_MAX);
+    if (typeof r.ln === 'number' && Number.isFinite(r.ln)) bot.lineLen = clamp(r.ln, 0.3, LINE_MAX);
     const ba = this.botAnchor();
     const age = Math.min(0.15, this.t - r.at);
     const tx = ba.x - (r.dx + r.vx * age) * ks;
@@ -1977,7 +1989,7 @@ export class Game {
       // In 2D the string starts at the flyer's raised hand.
       const hand = !ar && this.pHand ? this.pHand : { x: this.sxRel(this.player.x, pa.x), y: this.sy(pa.y) };
       const striking = this.pf.strike > 0;
-      drawString(ctx, hand.x, hand.y, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2 * farScale(this.player.lineLen), this.player.tension, this.astraOn > 0 || striking ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.2, H * 0.0015) * (this.astraOn > 0 || striking ? 1.6 : 1), {
+      drawString(ctx, hand.x, hand.y, this.sx(this.player.x), this.sy(this.player.y) + size * 0.2 * farRel(this.player.lineLen), this.player.tension, this.astraOn > 0 || striking ? 'rgba(255,190,90,1)' : 'rgba(255,255,255,0.95)', Math.max(1.2, H * 0.0015) * (this.astraOn > 0 || striking ? 1.6 : 1), {
         slack: this.player.slack,
         windX: this.windNow.x,
         far: this.player.lineLen,
@@ -1990,7 +2002,7 @@ export class Game {
       // A rival's strike winding up shows as a glowing, thicker string: your cue to quick-turn.
       const theyStrike = (this.bf?.strike ?? 0) > 0;
       const bh = !ar && this.bHand ? this.bHand : { x: this.sxRel(this.bot.x, ba.x), y: this.sy(ba.y) };
-      drawString(ctx, bh.x, bh.y, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2 * farScale(this.bot.lineLen), this.bot.tension, theyStrike ? 'rgba(255,60,60,1)' : 'rgba(255,90,90,0.95)', Math.max(1.2, H * 0.0015) * (theyStrike ? 2 : 1), {
+      drawString(ctx, bh.x, bh.y, this.sx(this.bot.x), this.sy(this.bot.y) + size * 0.2 * farRel(this.bot.lineLen), this.bot.tension, theyStrike ? 'rgba(255,60,60,1)' : 'rgba(255,90,90,0.95)', Math.max(1.2, H * 0.0015) * (theyStrike ? 2 : 1), {
         slack: bs,
         windX: this.windNow.x,
         far: this.bot.lineLen,
@@ -2002,7 +2014,7 @@ export class Game {
       drawKite(ctx, this.sx(f.body.x), this.sy(f.body.y), size, f.body.angle, f.def, [], { alpha: Math.max(0, 1 - f.t / 4), t: this.t, flutter: 1.2 });
     }
     if (this.bot && this.botDef) {
-      const bS = size * farScale(this.bot.lineLen);
+      const bS = size * farRel(this.bot.lineLen);
       drawKite(ctx, this.sx(this.bot.x), this.sy(this.bot.y), bS, this.bot.angle, this.botDef, this.screenTail(this.botTail, bS / size), {
         alpha: this.bot.crashed > 0 && !this.bot.ready ? 0.5 : 1,
         shield: (this.bf?.shield ?? 0) > 0,
@@ -2028,7 +2040,7 @@ export class Game {
     }
     if (this.endResult?.reason !== 'was-cut') {
       const jumpGlow = this.player.sinceJump < 0.25 ? 'rgba(255,255,255,0.9)' : this.active.speed > 0 ? 'rgba(255,200,0,0.9)' : undefined;
-      const pS = size * farScale(this.player.lineLen);
+      const pS = size * farRel(this.player.lineLen);
       drawKite(ctx, this.sx(this.player.x), this.sy(this.player.y), pS, this.player.angle, this.cfg.kite, this.screenTail(this.playerTail, pS / size), {
         alpha: this.player.crashed > 0 && !this.player.ready ? 0.5 : this.player.fuel <= 0 ? 0.8 : 1,
         glow: jumpGlow ?? (this.player.diving > 0 ? 'rgba(150,230,255,0.9)' : undefined),
@@ -2312,6 +2324,7 @@ export class Game {
       sawEdge: this.sawEdge,
       sky360: this.wide,
       canLaunch: !!this.player.ready && this.countdown <= 0 && !this.endResult,
+      toFight: this.bot && !this.fightReady && !this.player.ready && this.player.crashed <= 0 ? Math.max(0, Math.ceil((LINE_MIN - this.player.lineLen) * 30)) || (this.bot.lineLen < LINE_MIN ? -1 : 0) : 0,
       kites: [this.player, this.bot].filter((k): k is KiteBody => !!k).map((k) => ({ x: this.sx(k.x) / this.dpr, y: this.sy(k.y) / this.dpr })),
     });
   }

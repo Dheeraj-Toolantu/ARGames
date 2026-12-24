@@ -1073,7 +1073,10 @@ function updateHud(root: HTMLElement, h: Hud, L: LevelDef, isDuel = false) {
   if (banner) {
     let txt = '';
     let mood = '';
-    if (h.cleanCut && h.opening > 0) [txt, mood] = ['✂️ OPENING! PULL NOW to cut!', 'win'];
+    // Kites fight 60–90 m out: until both are up there, the strings can't fight.
+    if (h.toFight > 0) txt = `🧵 Line ${h.lineM} m · let it climb to 60 m to fight`;
+    else if (h.toFight < 0) txt = '🧵 Rival still climbing to 60 m…';
+    else if (h.cleanCut && h.opening > 0) [txt, mood] = ['✂️ OPENING! PULL NOW to cut!', 'win'];
     else if (h.incoming) [txt, mood] = ['⚠️ Attack incoming! Turn the nose hard to dodge', 'lose'];
     else if (h.cleanCut) [txt, mood] = ['✂️ Rival is critical: PULL to cut!', 'win'];
     else if (h.overext) [txt, mood] = ['😵 Over-extended! Recover…', 'lose'];
