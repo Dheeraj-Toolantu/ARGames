@@ -134,7 +134,8 @@ export const GROUND_Y = 0.05;
 export const CEILING_Y = 0.93;
 
 /** Air fuel costs. A full tank lasts about 55 s of calm flying. */
-export const FUEL = { idle: 1 / 90, pull: 1 / 15, tug: 0.025, dive: 0.04, relaunch: 0.4 };
+/** Air fuel used per second (idle, pull) or per move: ~90 s of flight, ~30 s of nonstop PULL. */
+export const FUEL = { idle: 1 / 90, pull: 1 / 45, tug: 0.012, dive: 0.03, relaunch: 0.4 };
 
 export function newKite(anchor: { x: number; y: number }, lineLen = 1.2): KiteBody {
   return {

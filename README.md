@@ -31,7 +31,7 @@ The on-screen controls are the same as in the **Realistic Kite Simulator**, so f
 
 Holding PULL also winds a little line in, and holding RELEASE lets line out, just as in the simulator. Pulling with the nose pointing at the ground dives, and can crash the kite.
 
-**Air fuel 💨:** kites fly on air fuel. A full tank lasts about 90 s of flight, or 15 s of nonstop pulling. It runs down slowly in flight and faster when you pull, tug or dive. Fly through the swirling **blue wind orbs** to refill. With an empty tank the kite loses lift and sinks; after a crash it relaunches with a little emergency fuel. AI rivals need fuel too.
+**Air fuel 💨:** kites fly on air fuel. A full tank lasts about 90 s of flight, or about 30 s of nonstop pulling. It runs down slowly in flight and faster when you pull, tug or dive. Fly through the swirling **blue wind orbs** to refill. With an empty tank the kite loses lift and sinks; after a crash it relaunches with a little emergency fuel. AI rivals need fuel too.
 
 **Battlefield and 360° sky:** each flyer stands on a rooftop terrace (their zone) and can only run along it; flags mark its edges. Flyers move only while you hold a run button (or Q / E, or the right stick); they never walk on their own. Bots step about inside their own zone too.
 - **360° Battle Sky** is off by default: the whole battle fits on one screen. You stand in the bottom-left corner and your rival in the bottom-right, so the sky between you stays clear. On a tall (vertical) screen the two of you stand on rooftops just above the buttons. On a wide (horizontal) screen you stand on the ground just inside the two groups of buttons. The screen edges are the walls.
